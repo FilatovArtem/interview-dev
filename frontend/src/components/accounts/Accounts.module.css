@@ -1,0 +1,65 @@
+.page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.panel {
+  width: min(100%, 400px);
+  padding: 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.panel h1 {
+  margin: 0 0 24px;
+  font-size: 1.35rem;
+}
+
+.fields,
+.fields label {
+  display: grid;
+  gap: 8px;
+}
+
+.fields {
+  gap: 16px;
+}
+
+.fields input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--assistant-bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.primary,
+.secondary {
+  border: none;
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.secondary {
+  margin-top: 12px;
+  background: transparent;
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.error {
+  color: var(--error-text);
+  margin: 0;
+}
