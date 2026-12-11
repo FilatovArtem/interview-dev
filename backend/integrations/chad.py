@@ -1,4 +1,6 @@
 import logging
+import time
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -8,6 +10,9 @@ logger = logging.getLogger(__name__)
 
 class ChadClientError(Exception):
     """Base error raised when calling the Chad API fails."""
+
+    # Billed usage of a 200 response that was still unusable (e.g. empty content).
+    completion: 'ChadCompletion | None' = None
 
 
 class ChadAuthError(ChadClientError):
@@ -28,6 +33,10 @@ class ChadContextLengthError(ChadClientError):
 
 class ChadUnavailableError(ChadClientError):
     """Upstream Chad API failure, network failure, or malformed payload."""
+
+
+class ChadBadRequestError(ChadUnavailableError):
+    """Client-side 4xx: maps to chad_unavailable but is never retried on another model."""
 
 
 class ChadTimeoutError(ChadUnavailableError):
@@ -92,6 +101,36 @@ def _extract_reply_content(payload: Any) -> str:
     return content.strip()
 
 
+def _token_count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _extract_usage(payload: dict[str, Any]) -> tuple[int | None, int | None, int | None]:
+    """Best-effort usage parsing: a missing or partial block never breaks a valid reply."""
+    usage = payload.get('usage')
+    if not isinstance(usage, dict):
+        return None, None, None
+    details = usage.get('prompt_tokens_details')
+    cached = _token_count(details.get('cached_tokens')) if isinstance(details, dict) else None
+    if cached is None:
+        cached = _token_count(usage.get('cached_tokens'))
+    return (
+        _token_count(usage.get('prompt_tokens')),
+        _token_count(usage.get('completion_tokens')),
+        cached,
+    )
+
+
+@dataclass(frozen=True)
+class ChadCompletion:
+    content: str
+    model: str
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    cached_tokens: int | None
+    latency_ms: int
+
+
 class ChadClient:
     """Async HTTP client for Chad OpenAI-compatible chat completions."""
 
@@ -111,19 +150,28 @@ class ChadClient:
         self._transport = transport
         self._http_client = http_client
 
-    async def create_chat_completion(self, messages: list[dict[str, str]]) -> str:
+    async def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        model: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> ChadCompletion:
+        model = model or self._model
+        timeout_s = timeout_seconds if timeout_seconds is not None else self._timeout_seconds
+        started = time.perf_counter()
         url = f'{self._base_url}/chat/completions'
         headers = {
             'Authorization': f'Bearer {self._api_key}',
             'Content-Type': 'application/json',
         }
         body = {
-            'model': self._model,
+            'model': model,
             'messages': messages,
             'stream': False,
         }
 
-        timeout = httpx.Timeout(self._timeout_seconds)
+        timeout = httpx.Timeout(timeout_s)
         try:
             if self._http_client is not None and self._transport is None:
                 response = await self._http_client.post(
@@ -133,7 +181,7 @@ class ChadClient:
                 async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
                     response = await client.post(url, json=body, headers=headers)
         except httpx.TimeoutException as exc:
-            logger.warning('Chad API request timed out', extra={'timeout_s': self._timeout_seconds})
+            logger.warning('Chad API request timed out', extra={'timeout_s': timeout_s})
             raise ChadTimeoutError('Chad API request timed out.') from exc
         except httpx.RequestError as exc:
             logger.warning('Chad API request failed', extra={'error_kind': type(exc).__name__})
@@ -148,7 +196,24 @@ class ChadClient:
             logger.warning('Chad API returned non-JSON 200 response')
             raise ChadUnavailableError('Invalid JSON received from Chad API.') from exc
 
-        return _extract_reply_content(payload)
+        actual_model = payload.get('model') if isinstance(payload, dict) else None
+        prompt_tokens, completion_tokens, cached_tokens = (
+            _extract_usage(payload) if isinstance(payload, dict) else (None, None, None)
+        )
+        completion = ChadCompletion(
+            content='',
+            model=actual_model if isinstance(actual_model, str) and actual_model else model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
+            latency_ms=round((time.perf_counter() - started) * 1000),
+        )
+        try:
+            content = _extract_reply_content(payload)
+        except ChadUnavailableError as exc:
+            exc.completion = completion
+            raise
+        return replace(completion, content=content)
 
     def _raise_for_error_status(self, response: httpx.Response) -> None:
         status_code = response.status_code
@@ -166,7 +231,7 @@ class ChadClient:
 
         if status_code == 404 or (
             status_code in (400, 422)
-            and (error_param == 'model' or error_type == 'model_not_found')
+            and (error_param == 'model' or 'model_not_found' in (error_type, error_code))
         ):
             raise ChadModelError('Chad model is unavailable.')
 
@@ -175,4 +240,6 @@ class ChadClient:
         ):
             raise ChadContextLengthError('Chad API context length exceeded.')
 
+        if 400 <= status_code < 500 and status_code != 408:
+            raise ChadBadRequestError(f'Chad API rejected the request with status {status_code}.')
         raise ChadUnavailableError(f'Chad API error status {status_code}.')

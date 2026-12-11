@@ -14,6 +14,7 @@ export const MessageList = observer(({ store }: MessageListProps) => {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messages = store.visibleMessages;
   const contextStart = store.contextStartIndex;
+  const lastAssistantId = store.canEscalate ? store.lastAssistantMessage?.id : undefined;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -48,6 +49,18 @@ export const MessageList = observer(({ store }: MessageListProps) => {
                     {message.content}
                   </div>
                 </article>
+                {message.id === lastAssistantId && (
+                  <div className={styles.messageActions}>
+                    <button
+                      type="button"
+                      className={styles.escalateButton}
+                      disabled={store.busy}
+                      onClick={() => void store.escalateLastTurn()}
+                    >
+                      {store.isEscalating ? 'Улучшаем ответ…' : 'Ответить глубже'}
+                    </button>
+                  </div>
+                )}
               </Fragment>
             );
           })}

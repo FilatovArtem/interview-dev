@@ -16,6 +16,7 @@ from services.memory import (
     group_turns,
     verbatim_start_from_settings,
 )
+from services.telemetry import log_attempts
 
 MAX_USER_MESSAGE_CHARS = 20_000
 MAX_ASSISTANT_MESSAGE_CHARS = 100_000
@@ -49,9 +50,7 @@ class GuestMessage(ChatMessage):
 
 class ChatRequest(BaseModel):
     messages: list[GuestMessage] = Field(max_length=MAX_HISTORY_MESSAGES)
-    memory_limit: StrictInt | None = Field(
-        default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
-    )
+    memory_limit: StrictInt | None = Field(default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT)
 
     @field_validator('messages')
     @classmethod
@@ -93,9 +92,11 @@ async def create_chat_reply(
     request: Request,
     service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> ChatResponse:
+    subject_key = None
     if database_enabled():
         accounts = await request.state.dishka_container.get(AccountService)
-        await accounts.current_user(request.cookies.get(SESSION_COOKIE))
+        user = await accounts.current_user(request.cookies.get(SESSION_COOKIE))
+        subject_key = str(user.id)
     history = [{'role': item.role, 'content': item.content} for item in payload.messages]
     if payload.memory_limit is not None:
         context = apply_sliding_window(history, payload.memory_limit)
@@ -103,7 +104,13 @@ async def create_chat_reply(
         context = build_context_from_settings(
             group_turns(history[:-1]), history[-1]['content'], service.settings
         ).messages
-    reply_text = await service.generate_reply(context)
+    try:
+        generation = await service.generate(context, subject_key=subject_key)
+    except ChatServiceError as exc:
+        log_attempts(exc.attempts)
+        raise
+    log_attempts(generation.attempts)
+    reply_text = generation.content
     context_start_index = None
     if payload.memory_limit is None:
         completed = group_turns([*history, {'role': 'assistant', 'content': reply_text}])

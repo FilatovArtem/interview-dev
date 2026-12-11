@@ -92,6 +92,9 @@ uv run --locked alembic check
 - `GET /api/chats/{id}?after_position=N`: только ходы после ревизии `N`.
 - `is_delta` в ответе: `true` для частичного среза, `false` для полного снимка. Повтор уже
   сохранённого хода после чужой записи возвращает полный снимок.
+- `POST /api/chats/{id}/turns/{turn_id}/escalate` с `{"attempt_id": "<uuid>"}` заново отвечает на
+  последний ход моделью уровнем выше («Ответить глубже»). Повтор с тем же `attempt_id`
+  идемпотентен. На потолке сервер отвечает `409 already_max_tier`.
 
 Бэкенд использует один асинхронный пул SQLAlchemy на процесс. Dishka выдаёт `AsyncSession`
 на запрос, а сервисы управляют транзакциями через `session.begin()`. Историю читаем перед
@@ -124,6 +127,16 @@ uv run --locked alembic check
    ```bash
    curl -H "Authorization: Bearer $CHAD_API_KEY" https://ask.chadgpt.ru/api/v1/models
    ```
+
+   Маршрутизация моделей (необязательно, значения по умолчанию в `.env.example`):
+
+   | Переменная | Назначение |
+   | --- | --- |
+   | `CHAD_FAST_MODEL` | Быстрая модель для простых ходов (пусто — не используется) |
+   | `CHAD_FALLBACK_MODEL` | Запасная модель уровня `balanced`, если `CHAD_MODEL` недоступна |
+   | `CHAD_PRO_MODEL` | Модель для «Ответить глубже»; совпадение с `CHAD_MODEL` отключает кнопку |
+   | `ROUTER_MODE` | `on`, `shadow` (только телеметрия) или `off` |
+   | `ROUTER_ROLLOUT_PERCENT` | Доля пользователей (0..100) в экспериментальной группе роутера |
 
 3. Перезапустите бэкенд. Если при `CHAT_MODE=chad` не заданы `CHAD_API_KEY` или `CHAD_MODEL`, сервер вернёт понятную ошибку конфигурации (`HTTP 500`, `code: "configuration_error"`).
 

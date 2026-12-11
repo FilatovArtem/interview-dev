@@ -182,6 +182,32 @@
   line-height: 1.4;
 }
 
+.messageActions {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: -4px;
+}
+
+.escalateButton {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.escalateButton:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.escalateButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .retryButton {
   flex-shrink: 0;
   padding: 6px 12px;

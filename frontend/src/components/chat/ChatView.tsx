@@ -103,14 +103,16 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
         {store.error && (
           <div className={styles.errorBanner} role="alert">
             <p className={styles.errorText}>{store.error}</p>
-            <button
-              type="button"
-              className={styles.retryButton}
-              disabled={signingOut || !store.canSubmit}
-              onClick={() => void store.sendMessage()}
-            >
-              Повторить
-            </button>
+            {store.canRetry && (
+              <button
+                type="button"
+                className={styles.retryButton}
+                disabled={signingOut}
+                onClick={store.retryLastAction}
+              >
+                Повторить
+              </button>
+            )}
           </div>
         )}
 

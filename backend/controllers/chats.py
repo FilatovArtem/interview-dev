@@ -49,6 +49,8 @@ class ChatDetail(BaseModel):
     messages: list[SavedMessage]
     # None: the full history was not read (legacy memory_limit), no divider is reported.
     context_start_index: int | None = 0
+    # Whether the latest turn can still be re-answered by a stronger model (ADR-0004 п. 3).
+    can_escalate: bool = False
     # Chat revision right before this operation: a tab whose revision differs must reload.
     previous_revision: int | None = None
     # True: `messages` is only a tail; False: the whole chat, the client replaces its copy.
@@ -86,6 +88,12 @@ class SendTurn(BaseModel):
     delta: bool = False
 
 
+class EscalateTurn(BaseModel):
+    attempt_id: UUID
+    expected_revision: StrictInt | None = Field(default=None, ge=0)
+    delta: bool = False
+
+
 def _detail(state: ChatState, settings: Settings | None) -> ChatDetail:
     """`settings=None` (legacy memory_limit) reports no Context Divider."""
     messages = []
@@ -115,6 +123,7 @@ def _detail(state: ChatState, settings: Settings | None) -> ChatDetail:
         chat=ChatSummary.model_validate(state.chat),
         messages=messages,
         context_start_index=start_index,
+        can_escalate=state.can_escalate,
         previous_revision=state.previous_revision,
         is_delta=state.is_delta,
     )
@@ -142,7 +151,7 @@ async def get_chat(
     after_position: Annotated[int | None, Query(ge=0)] = None,
 ) -> ChatDetail:
     settings = get_settings()
-    state = await storage.get(owner, chat_id, after_position=after_position)
+    state = await storage.get(owner, chat_id, settings, after_position=after_position)
     return _detail(state, settings)
 
 
@@ -182,3 +191,23 @@ async def send_message(
     )
     return _detail(state, service.settings if payload.memory_limit is None else None)
 
+
+@router.post('/{chat_id}/turns/{turn_id}/escalate')
+async def escalate_turn(
+    chat_id: UUID,
+    turn_id: UUID,
+    payload: EscalateTurn,
+    owner: Owner,
+    storage: FromDishka[ChatStorage],
+    service: Annotated[ChatService, Depends(get_chat_service)],
+) -> ChatDetail:
+    state = await storage.escalate(
+        owner,
+        chat_id,
+        turn_id,
+        payload.attempt_id,
+        service,
+        expected_revision=payload.expected_revision,
+        delta=payload.delta,
+    )
+    return _detail(state, service.settings)

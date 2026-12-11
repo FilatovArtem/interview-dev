@@ -25,8 +25,12 @@ export class ChatStore {
   pendingMessage: UiChatMessage | null = null;
   input = '';
   isLoading = false;
+  isEscalating = false;
   contextStartIndex = 0;
   activeRevision = 0;
+  canEscalate = false;
+  failedEscalation: { turnId: string; attemptId: string } | null = null;
+  lastFailedAction: 'send' | 'escalate' | null = null;
   isNavigating = false;
   error: string | null = null;
   navigationError: string | null = null;
@@ -68,15 +72,35 @@ export class ChatStore {
   }
 
   get busy(): boolean {
-    return this.isLoading || this.isNavigating;
+    return this.isLoading || this.isEscalating || this.isNavigating;
   }
 
   get canSubmit(): boolean {
     return !this.busy && this.input.trim().length > 0;
   }
 
+  get canRetry(): boolean {
+    if (this.busy) return false;
+    if (this.lastFailedAction === 'escalate') {
+      return this.failedEscalation !== null && this.canEscalate;
+    }
+    return this.lastFailedAction === 'send' && this.input.trim().length > 0;
+  }
+
+  /** Repeats the operation that failed, never whatever happens to be in the input. */
+  retryLastAction(): void {
+    if (!this.canRetry) return;
+    if (this.lastFailedAction === 'escalate') void this.escalateLastTurn();
+    else void this.sendMessage();
+  }
+
   setInput(value: string): void {
     this.input = value;
+  }
+
+  get lastAssistantMessage(): UiChatMessage | null {
+    const last = this.messages[this.messages.length - 1];
+    return last?.role === 'assistant' ? last : null;
   }
 
   async loadChats(): Promise<void> {
@@ -173,19 +197,56 @@ export class ChatStore {
           this.contextStartIndex = offset + (context_start_index ?? 0);
         });
       }
-      runInAction(() => { this.failedTurn = null; });
+      runInAction(() => {
+        this.failedTurn = null;
+        this.lastFailedAction = null;
+      });
     } catch (err) {
       runInAction(() => {
         this.failedTurn = { id: turnId, content };
+        this.lastFailedAction = 'send';
         this.input = content;
         this.error = this.describeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.');
       });
-      if (chatId) await this.recoverFromConflict(err, chatId);
+      if (chatId) await this.recoverFromConflict(err, chatId, 'send');
     } finally {
       runInAction(() => {
         this.pendingMessage = null;
         this.isLoading = false;
       });
+    }
+  }
+
+  async escalateLastTurn(): Promise<void> {
+    const storage = this.storage;
+    const chatId = this.activeChatId;
+    const last = this.lastAssistantMessage;
+    if (!storage || !chatId || !this.canEscalate || this.busy || !last) return;
+
+    const turnId = last.turn_id ?? last.id.replace(/-assistant$/, '');
+    const attemptId =
+      this.failedEscalation?.turnId === turnId
+        ? this.failedEscalation.attemptId
+        : crypto.randomUUID();
+    this.isEscalating = true;
+    this.error = null;
+    try {
+      const detail = await storage.escalate(chatId, turnId, attemptId, this.activeRevision);
+      await this.applyDelta(storage, chatId, detail);
+      runInAction(() => {
+        this.failedEscalation = null;
+        this.lastFailedAction = null;
+      });
+      this.safeNotify();
+    } catch (err) {
+      runInAction(() => {
+        this.failedEscalation = { turnId, attemptId };
+        this.lastFailedAction = 'escalate';
+        this.error = this.describeError(err, 'Не удалось улучшить ответ. Попробуйте ещё раз.');
+      });
+      await this.recoverFromConflict(err, chatId, 'escalate');
+    } finally {
+      runInAction(() => { this.isEscalating = false; });
     }
   }
 
@@ -209,7 +270,9 @@ export class ChatStore {
         if (chatId && !active) {
           this.resetActiveChat();
           this.failedTurn = null;
+          this.failedEscalation = null;
           this.draftId = null;
+          if (this.lastFailedAction === 'escalate') this.lastFailedAction = null;
         }
       });
       if (chatId && active && (active.revision ?? 0) > this.activeRevision) {
@@ -261,6 +324,7 @@ export class ChatStore {
     runInAction(() => {
       this.messages = mergeMessages(this.messages, detail.messages);
       this.activeRevision = detail.chat.revision ?? this.activeRevision;
+      this.canEscalate = Boolean(detail.can_escalate);
       if (typeof detail.context_start_index === 'number') {
         this.contextStartIndex = detail.context_start_index;
       }
@@ -268,21 +332,45 @@ export class ChatStore {
     });
   }
 
-  private async recoverFromConflict(err: unknown, chatId: string): Promise<void> {
+  private async recoverFromConflict(
+    err: unknown,
+    chatId: string,
+    source: 'send' | 'escalate',
+  ): Promise<void> {
     const storage = this.storage;
     if (!storage || !(err instanceof ChatApiError)) return;
     try {
       if (err.status === 409) {
+        const isSameOperationInFlight = err.code === 'operation_in_flight';
+        const message =
+          err.code === 'already_max_tier'
+            ? 'Ответ уже сгенерирован самой мощной моделью.'
+            : err.code === 'not_latest_turn'
+              ? 'В чате уже появилось новое сообщение. Мы обновили историю.'
+              : isSameOperationInFlight
+                ? 'Предыдущий запрос ещё обрабатывается сервером — подождите пару секунд и повторите.'
+                : source === 'escalate'
+                  ? 'Чат изменился в другой вкладке. Мы обновили историю — при необходимости улучшите ответ снова.'
+                  : 'Чат изменился в другой вкладке. Мы загрузили новые сообщения — отправьте ещё раз.';
         runInAction(() => {
-          this.error = 'Чат изменился в другой вкладке. Мы загрузили новые сообщения — отправьте ещё раз.';
+          if (!isSameOperationInFlight) {
+            this.failedEscalation = null;
+            if (source === 'escalate') this.lastFailedAction = null;
+          }
+          this.error = message;
         });
         await this.syncActiveChat(storage, chatId);
       } else if (err.status === 404) {
         runInAction(() => {
           this.resetActiveChat();
           this.failedTurn = null;
+          this.failedEscalation = null;
+          if (source === 'escalate') this.lastFailedAction = null;
           this.draftId = null;
-          this.error = 'Чат был удалён. Сообщение сохранено — его можно отправить в новый чат.';
+          this.error =
+            source === 'send'
+              ? 'Чат был удалён. Сообщение сохранено — его можно отправить в новый чат.'
+              : 'Чат был удалён в другой вкладке.';
         });
         const chats = await storage.list();
         runInAction(() => { this.chats = chats; });
@@ -300,6 +388,7 @@ export class ChatStore {
     runInAction(() => {
       this.activeChatId = chat.id;
       this.activeRevision = chat.revision ?? 0;
+      this.canEscalate = false;
       this.contextStartIndex = 0;
       this.updateChat(chat);
     });
@@ -331,6 +420,7 @@ export class ChatStore {
   private applySnapshot(detail: ChatDetail): void {
     this.messages = detail.messages;
     this.activeRevision = detail.chat.revision ?? 0;
+    this.canEscalate = Boolean(detail.can_escalate);
     this.contextStartIndex = detail.context_start_index ?? 0;
     this.updateChat(detail.chat);
   }
@@ -339,6 +429,7 @@ export class ChatStore {
     this.activeChatId = null;
     this.messages = [];
     this.activeRevision = 0;
+    this.canEscalate = false;
     this.contextStartIndex = 0;
   }
 
@@ -352,6 +443,8 @@ export class ChatStore {
     this.input = '';
     this.error = null;
     this.failedTurn = null;
+    this.failedEscalation = null;
+    this.lastFailedAction = null;
     this.draftId = null;
   }
 

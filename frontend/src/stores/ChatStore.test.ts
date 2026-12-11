@@ -147,6 +147,7 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
       if (sends.length === 1) throw new Error('Ответ на отправку потерян');
       return detail;
     },
+    escalate: async () => detail,
   };
   const store = new ChatStore(undefined, storage);
   store.setInput('Привет');
@@ -194,6 +195,7 @@ function makeStorage(overrides: Partial<Record<string, (...args: never[]) => unk
     rename: async (): Promise<ChatSummary> => summary(1),
     delete: async (): Promise<void> => {},
     send: async (): Promise<ChatDetail> => ({ chat: summary(2), messages: [] }),
+    escalate: async (): Promise<ChatDetail> => ({ chat: summary(2), messages: [] }),
     ...overrides,
   };
   const storage = Object.fromEntries(
@@ -238,7 +240,7 @@ describe('ChatStore saved chat deltas (ADR-0001, ADR-0005)', () => {
       send: async () => {
         sends += 1;
         return sends === 1
-          ? { chat: summary(2), messages: turn(2), previous_revision: 1, is_delta: true, context_start_index: null }
+          ? { chat: summary(2), messages: turn(2), previous_revision: 1, is_delta: true, context_start_index: null, can_escalate: true }
           : { chat: summary(5), messages: turn(5), previous_revision: 4, is_delta: true };
       },
       get: async (_id: string, after?: number) =>
@@ -254,6 +256,7 @@ describe('ChatStore saved chat deltas (ADR-0001, ADR-0005)', () => {
     expect(calls.find((c) => c[0] === 'send')?.slice(3)).toEqual(['Вопрос 2', 1]);
     expect(store.messages.map((m) => m.id)).toEqual(['t1-user', 't1-assistant', 't2-user', 't2-assistant']);
     expect(store.activeRevision).toBe(2);
+    expect(store.canEscalate).toBe(true);
     expect(store.contextStartIndex).toBe(0);
 
     store.setInput('Вопрос 5');
@@ -314,6 +317,43 @@ describe('ChatStore saved chat deltas (ADR-0001, ADR-0005)', () => {
     expect(store.input).toBe('Не потеряй меня');
   });
 
+  test('escalateLastTurn reuses attemptId after a network failure and replaces the answer in place', async () => {
+    let attempts = 0;
+    const { storage, calls } = makeStorage({
+      get: async () => ({ chat: summary(1), messages: turn(1), can_escalate: true }),
+      escalate: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new ChatApiError('Нет сети');
+        return {
+          chat: summary(2),
+          messages: [turn(1, 'Глубокий ответ')[1]],
+          previous_revision: 1, is_delta: true,
+          can_escalate: false,
+          context_start_index: null,
+        };
+      },
+    });
+    const store = await openedStore(storage);
+    expect(store.canEscalate).toBe(true);
+
+    await store.escalateLastTurn();
+    expect(store.error).toBe('Нет сети');
+    expect(store.canRetry).toBe(true);
+    store.retryLastAction();
+    while (store.isEscalating) await Promise.resolve();
+
+    const escalations = calls.filter((c) => c[0] === 'escalate');
+    expect(escalations).toHaveLength(2);
+    expect(escalations[0][2]).toBe('t1');
+    expect(escalations[0][3]).toBe(escalations[1][3]);
+    expect(escalations[1][4]).toBe(1);
+    expect(store.messages).toHaveLength(2);
+    expect(store.messages[1].content).toBe('Глубокий ответ');
+    expect(store.activeRevision).toBe(2);
+    expect(store.canEscalate).toBe(false);
+    expect(store.isEscalating).toBe(false);
+  });
+
   test('syncFromRemote loads only the delta when the list shows a newer revision', async () => {
     let revision = 1;
     const { storage, calls } = makeStorage({
@@ -335,7 +375,24 @@ describe('ChatStore saved chat deltas (ADR-0001, ADR-0005)', () => {
     expect(store.activeRevision).toBe(2);
   });
 
+  test('escalation 409 already_max_tier syncs state without offering a broken retry', async () => {
+    const { storage } = makeStorage({
+      get: async (_id: string, after?: number) =>
+        after === undefined
+          ? { chat: summary(1), messages: turn(1), can_escalate: true }
+          : { chat: summary(2), messages: [turn(1, 'Pro ответ')[1]], can_escalate: false, is_delta: true },
+      escalate: async () => {
+        throw new ChatApiError('Потолок', 409, 'already_max_tier');
+      },
+    });
+    const store = await openedStore(storage);
+    await store.escalateLastTurn();
 
+    expect(store.error).toContain('самой мощной моделью');
+    expect(store.canRetry).toBe(false);
+    expect(store.canEscalate).toBe(false);
+    expect(store.messages[1].content).toBe('Pro ответ');
+  });
 });
 
 describe('ChatStore review regressions', () => {
@@ -359,7 +416,7 @@ describe('ChatStore review regressions', () => {
       list: async () => [summary(revision)],
       get: (_id: string, after?: number) =>
         after === undefined
-          ? Promise.resolve({ chat: summary(1), messages: turn(1) })
+          ? Promise.resolve({ chat: summary(1), messages: turn(1), can_escalate: true })
           : new Promise<ChatDetail>((resolve) => pending.push(resolve)),
     });
     const store = await openedStore(storage);
@@ -373,12 +430,13 @@ describe('ChatStore review regressions', () => {
     // A concurrent reply at revision 3 lands first, then a stale revision 2 one.
     await (store as unknown as { applyDelta: (...a: unknown[]) => Promise<void> }).applyDelta(
       storage, 'chat-1',
-      { chat: summary(3), messages: [turn(1, 'Pro')[1]], previous_revision: 1, is_delta: true },
+      { chat: summary(3), messages: [turn(1, 'Pro')[1]], previous_revision: 1, is_delta: true, can_escalate: false },
     );
-    pending[0]({ chat: summary(2), messages: [turn(1, 'Balanced')[1]], is_delta: true });
+    pending[0]({ chat: summary(2), messages: [turn(1, 'Balanced')[1]], is_delta: true, can_escalate: true });
     await first;
     expect(store.activeRevision).toBe(3);
     expect(store.messages[1].content).toBe('Pro');
+    expect(store.canEscalate).toBe(false);
   });
 
   test('a stale list reply does not reset a chat created meanwhile', async () => {
@@ -418,6 +476,27 @@ describe('ChatStore review regressions', () => {
     expect(store.error).toBeNull();
     expect(store.input).toBe('');
     expect(store.messages).toHaveLength(2);
+  });
+
+  test('retry after a failed escalation repeats the escalation, not the draft', async () => {
+    let attempts = 0;
+    const { storage, calls } = makeStorage({
+      get: async () => ({ chat: summary(1), messages: turn(1), can_escalate: true }),
+      escalate: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new ChatApiError('Нет сети');
+        return { chat: summary(2), messages: [turn(1, 'Глубже')[1]], previous_revision: 1, is_delta: true };
+      },
+    });
+    const store = await openedStore(storage);
+    store.setInput('Незаконченный черновик');
+    await store.escalateLastTurn();
+    expect(store.canRetry).toBe(true);
+    store.retryLastAction();
+    while (store.isEscalating) await Promise.resolve();
+    expect(calls.filter((c) => c[0] === 'send')).toHaveLength(0);
+    expect(calls.filter((c) => c[0] === 'escalate')).toHaveLength(2);
+    expect(store.input).toBe('Незаконченный черновик');
   });
 
   test('guest history is trimmed to whole recent turns under the server limit', async () => {
@@ -470,5 +549,33 @@ describe('ChatStore review regressions', () => {
     expect(createdIds[1] === createdIds[0]).toBe(false);
   });
 
+  test('escalation 409 operation_in_flight preserves attemptId for idempotent retry', async () => {
+    let attempts = 0;
+    const { storage, calls } = makeStorage({
+      get: async () => ({ chat: summary(1), messages: turn(1), can_escalate: true }),
+      escalate: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new ChatApiError('В работе', 409, 'operation_in_flight');
+        }
+        return {
+          chat: summary(2),
+          messages: [turn(1, 'Готовый ответ')[1]],
+          previous_revision: 1,
+          is_delta: true,
+          can_escalate: false,
+        };
+      },
+    });
+    const store = await openedStore(storage);
+    await store.escalateLastTurn();
+    expect(store.canRetry).toBe(true);
+    store.retryLastAction();
+    while (store.isEscalating) await Promise.resolve();
 
+    const escalations = calls.filter((c) => c[0] === 'escalate');
+    expect(escalations).toHaveLength(2);
+    expect(escalations[0][3]).toBe(escalations[1][3]);
+    expect(store.messages[1].content).toBe('Готовый ответ');
+  });
 });

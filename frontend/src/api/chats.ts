@@ -18,6 +18,7 @@ export interface ChatDetail {
   chat: ChatSummary;
   messages: SavedMessage[];
   context_start_index?: number | null;
+  can_escalate?: boolean;
   previous_revision?: number | null;
   /** true: `messages` is a tail; false/absent: the whole chat. */
   is_delta?: boolean;
@@ -39,5 +40,10 @@ export const savedChats = {
     apiRequest<ChatDetail>(
       `/api/chats/${chatId}/messages`,
       jsonRequest('POST', { id, content, expected_revision: expectedRevision, delta: true }),
+    ),
+  escalate: (chatId: string, turnId: string, attemptId: string, expectedRevision: number) =>
+    apiRequest<ChatDetail>(
+      `/api/chats/${chatId}/turns/${turnId}/escalate`,
+      jsonRequest('POST', { attempt_id: attemptId, expected_revision: expectedRevision, delta: true }),
     ),
 };

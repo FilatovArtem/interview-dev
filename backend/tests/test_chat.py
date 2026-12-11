@@ -437,3 +437,11 @@ def test_health_reports_invalid_chat_mode(
 ) -> None:
     monkeypatch.setenv('CHAT_MODE', 'unknown')
     assert client.get('/api/health').json()['mode'] == 'invalid'
+
+
+def test_health_reports_invalid_router_config(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'chad')
+    monkeypatch.setenv('ROUTER_MODE', 'bogus')
+    assert client.get('/api/health').json()['mode'] == 'invalid'
