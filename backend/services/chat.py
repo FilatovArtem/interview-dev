@@ -1,3 +1,5 @@
+import httpx
+
 from config import Settings, load_settings
 from integrations.chad import (
     ChadAuthError,
@@ -50,9 +52,11 @@ class ChatService:
         self,
         settings: Settings | None = None,
         chad_client: ChadClient | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._settings = settings if settings is not None else load_settings()
         self._chad_client = chad_client
+        self._http_client = http_client
 
     @property
     def settings(self) -> Settings:
@@ -136,4 +140,5 @@ class ChatService:
             model=self._settings.chad_model,
             base_url=self._settings.chad_api_base_url,
             timeout_seconds=self._settings.chad_timeout_seconds,
+            http_client=self._http_client,
         )

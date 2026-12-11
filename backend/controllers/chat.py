@@ -1,5 +1,6 @@
 from typing import Annotated, Literal
 
+import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
@@ -81,8 +82,9 @@ def get_settings() -> Settings:
         raise ChatServiceError(500, 'configuration_error', str(exc)) from exc
 
 
-def get_chat_service() -> ChatService:
-    return ChatService(settings=get_settings())
+async def get_chat_service(request: Request) -> ChatService:
+    http_client = await request.state.dishka_container.get(httpx.AsyncClient)
+    return ChatService(settings=get_settings(), http_client=http_client)
 
 
 @router.post('/chat', response_model=ChatResponse, response_model_exclude_none=True)

@@ -10,24 +10,34 @@ export interface ChatSummary {
 
 export interface SavedMessage extends ChatMessage {
   id: string;
+  turn_id?: string;
+  position?: number;
 }
 
 export interface ChatDetail {
   chat: ChatSummary;
   messages: SavedMessage[];
   context_start_index?: number | null;
+  previous_revision?: number | null;
+  /** true: `messages` is a tail; false/absent: the whole chat. */
+  is_delta?: boolean;
 }
 
 export const savedChats = {
   list: () => apiRequest<ChatSummary[]>('/api/chats'),
   create: (id: string) => apiRequest<ChatSummary>('/api/chats', jsonRequest('POST', { id })),
-  get: (id: string) => apiRequest<ChatDetail>(`/api/chats/${id}`),
+  get: (id: string, afterPosition?: number) =>
+    apiRequest<ChatDetail>(
+      afterPosition === undefined
+        ? `/api/chats/${id}`
+        : `/api/chats/${id}?after_position=${afterPosition}`,
+    ),
   rename: (id: string, title: string) =>
     apiRequest<ChatSummary>(`/api/chats/${id}`, jsonRequest('PATCH', { title })),
   delete: (id: string) => apiRequest<void>(`/api/chats/${id}`, { method: 'DELETE' }),
   send: (chatId: string, id: string, content: string, expectedRevision: number) =>
     apiRequest<ChatDetail>(
       `/api/chats/${chatId}/messages`,
-      jsonRequest('POST', { id, content, expected_revision: expectedRevision }),
+      jsonRequest('POST', { id, content, expected_revision: expectedRevision, delta: true }),
     ),
 };

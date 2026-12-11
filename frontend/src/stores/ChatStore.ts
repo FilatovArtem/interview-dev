@@ -2,10 +2,12 @@ import { makeAutoObservable, runInAction } from 'mobx';
 
 import { ChatApiError, sendChatMessage } from '@/api';
 import type { ChatMessage, ChatReply } from '@/api';
-import type { ChatDetail, ChatSummary, savedChats } from '@/api/chats';
+import type { ChatDetail, ChatSummary, SavedMessage, savedChats } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
+  turn_id?: string;
+  position?: number;
 }
 
 export type SendChatFn = (messages: ChatMessage[]) => Promise<ChatReply>;
@@ -161,7 +163,7 @@ export class ChatStore {
         const storage = this.storage;
         chatId = await this.ensureChat(storage);
         const detail = await storage.send(chatId, turnId, content, this.activeRevision);
-        runInAction(() => this.applyCurrentSnapshot(detail));
+        await this.applyDelta(storage, chatId, detail);
         this.safeNotify();
       } else {
         const { history, offset } = guestHistory([...this.messages, userMessage]);
@@ -225,14 +227,45 @@ export class ChatStore {
   }
 
   private async syncActiveChat(storage: Storage, chatId: string): Promise<void> {
-    const detail = await storage.get(chatId);
-    runInAction(() => this.applyCurrentSnapshot(detail));
+    const cursor = this.activeRevision;
+    const detail = await storage.get(chatId, cursor);
+    await this.applyDelta(storage, chatId, detail, cursor);
   }
 
-  private applyCurrentSnapshot(detail: ChatDetail): void {
-    if (this.activeChatId === detail.chat.id && detail.chat.revision >= this.activeRevision) {
-      this.applySnapshot(detail);
+  /**
+   * Applies a server reply in revision order. A full snapshot replaces the chat; a delta is
+   * merged only if it continues exactly from the revision we hold (`previous_revision`, or
+   * the `after_position` cursor it was requested with), otherwise the full chat is reloaded.
+   */
+  private async applyDelta(
+    storage: Storage,
+    chatId: string,
+    detail: ChatDetail,
+    cursor?: number,
+  ): Promise<void> {
+    if (this.activeChatId !== chatId || detail.chat.revision < this.activeRevision) return;
+    if (!detail.is_delta) {
+      runInAction(() => this.applySnapshot(detail));
+      return;
     }
+    const from = detail.previous_revision ?? cursor;
+    if (from !== this.activeRevision) {
+      const full = await storage.get(chatId);
+      runInAction(() => {
+        if (this.activeChatId === chatId && full.chat.revision >= this.activeRevision) {
+          this.applySnapshot(full);
+        }
+      });
+      return;
+    }
+    runInAction(() => {
+      this.messages = mergeMessages(this.messages, detail.messages);
+      this.activeRevision = detail.chat.revision ?? this.activeRevision;
+      if (typeof detail.context_start_index === 'number') {
+        this.contextStartIndex = detail.context_start_index;
+      }
+      this.updateChat(detail.chat);
+    });
   }
 
   private async recoverFromConflict(err: unknown, chatId: string): Promise<void> {
@@ -340,6 +373,16 @@ export class ChatStore {
     this.sequence += 1;
     return `msg-${this.sequence}`;
   }
+}
+
+function mergeMessages(current: UiChatMessage[], incoming: SavedMessage[]): UiChatMessage[] {
+  const merged = [...current];
+  for (const message of incoming) {
+    const index = merged.findIndex((item) => item.id === message.id);
+    if (index >= 0) merged[index] = message;
+    else merged.push(message);
+  }
+  return merged;
 }
 
 /** Newest whole turns within the guest limits; `offset` maps the server index back. */

@@ -102,12 +102,14 @@ class ChadClient:
         base_url: str = 'https://ask.chadgpt.ru/api/v1',
         timeout_seconds: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._base_url = base_url.rstrip('/')
         self._timeout_seconds = timeout_seconds
         self._transport = transport
+        self._http_client = http_client
 
     async def create_chat_completion(self, messages: list[dict[str, str]]) -> str:
         url = f'{self._base_url}/chat/completions'
@@ -121,12 +123,15 @@ class ChadClient:
             'stream': False,
         }
 
+        timeout = httpx.Timeout(self._timeout_seconds)
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(self._timeout_seconds),
-                transport=self._transport,
-            ) as client:
-                response = await client.post(url, json=body, headers=headers)
+            if self._http_client is not None and self._transport is None:
+                response = await self._http_client.post(
+                    url, json=body, headers=headers, timeout=timeout
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
+                    response = await client.post(url, json=body, headers=headers)
         except httpx.TimeoutException as exc:
             logger.warning('Chad API request timed out', extra={'timeout_s': self._timeout_seconds})
             raise ChadTimeoutError('Chad API request timed out.') from exc

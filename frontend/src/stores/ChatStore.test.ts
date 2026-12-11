@@ -180,8 +180,8 @@ const summary = (revision: number, id = 'chat-1'): ChatSummary => ({
   updated_at: T,
 });
 const turn = (n: number, answer = `Ответ ${n}`): SavedMessage[] => [
-  { id: `t${n}-user`, role: 'user', content: `Вопрос ${n}` },
-  { id: `t${n}-assistant`, role: 'assistant', content: answer },
+  { id: `t${n}-user`, turn_id: `t${n}`, position: n, role: 'user', content: `Вопрос ${n}` },
+  { id: `t${n}-assistant`, turn_id: `t${n}`, position: n, role: 'assistant', content: answer },
 ];
 
 type Call = [string, ...unknown[]];
@@ -231,27 +231,59 @@ describe('ChatStore server memory (ADR-0003)', () => {
   });
 });
 
-describe('ChatStore saved chat synchronization (ADR-0001)', () => {
-  test('on 409 keeps the draft, reloads history and resends over the new revision', async () => {
+describe('ChatStore saved chat deltas (ADR-0001, ADR-0005)', () => {
+  test('sends expected_revision, merges delta and reloads on a revision gap', async () => {
+    let sends = 0;
+    const { storage, calls } = makeStorage({
+      send: async () => {
+        sends += 1;
+        return sends === 1
+          ? { chat: summary(2), messages: turn(2), previous_revision: 1, is_delta: true, context_start_index: null }
+          : { chat: summary(5), messages: turn(5), previous_revision: 4, is_delta: true };
+      },
+      get: async (_id: string, after?: number) =>
+        after === undefined && sends === 2
+          ? { chat: summary(5), messages: [...turn(1), ...turn(2), ...turn(4), ...turn(5)], context_start_index: 2 }
+          : { chat: summary(1), messages: turn(1), context_start_index: 0 },
+    });
+    const store = await openedStore(storage);
+    expect(store.activeRevision).toBe(1);
+
+    store.setInput('Вопрос 2');
+    await store.sendMessage();
+    expect(calls.find((c) => c[0] === 'send')?.slice(3)).toEqual(['Вопрос 2', 1]);
+    expect(store.messages.map((m) => m.id)).toEqual(['t1-user', 't1-assistant', 't2-user', 't2-assistant']);
+    expect(store.activeRevision).toBe(2);
+    expect(store.contextStartIndex).toBe(0);
+
+    store.setInput('Вопрос 5');
+    await store.sendMessage();
+    expect(calls.at(-1)).toEqual(['get', 'chat-1']);
+    expect(store.messages).toHaveLength(8);
+    expect(store.activeRevision).toBe(5);
+    expect(store.contextStartIndex).toBe(2);
+  });
+
+  test('on 409 keeps the draft, pulls the other tab delta and resends over the new revision', async () => {
     let sends = 0;
     const { storage, calls } = makeStorage({
       send: async () => {
         sends += 1;
         if (sends === 1) throw new ChatApiError('Чат изменился', 409, 'chat_changed');
-        return { chat: summary(3), messages: [...turn(1), ...turn(2), ...turn(3)] };
+        return { chat: summary(3), messages: turn(3), previous_revision: 2, is_delta: true };
       },
-      get: async () => sends === 0
-        ? { chat: summary(1), messages: turn(1) }
-        : { chat: summary(2), messages: [...turn(1), ...turn(2)] },
+      get: async (_id: string, after?: number) =>
+        after === undefined
+          ? { chat: summary(1), messages: turn(1) }
+          : { chat: summary(2), messages: turn(2), context_start_index: null, is_delta: true },
     });
     const store = await openedStore(storage);
     store.setInput('Мой черновик');
     await store.sendMessage();
 
-    expect(calls.find((c) => c[0] === 'send')?.slice(3)).toEqual(['Мой черновик', 1]);
     expect(store.input).toBe('Мой черновик');
     expect(store.error).toContain('другой вкладке');
-    expect(calls.at(-1)).toEqual(['get', 'chat-1']);
+    expect(calls.at(-1)).toEqual(['get', 'chat-1', 1]);
     expect(store.messages).toHaveLength(4);
     expect(store.activeRevision).toBe(2);
 
@@ -282,14 +314,14 @@ describe('ChatStore saved chat synchronization (ADR-0001)', () => {
     expect(store.input).toBe('Не потеряй меня');
   });
 
-  test('syncFromRemote reloads the active chat only when the list shows a newer revision', async () => {
+  test('syncFromRemote loads only the delta when the list shows a newer revision', async () => {
     let revision = 1;
     const { storage, calls } = makeStorage({
       list: async () => [summary(revision)],
-      get: async () => ({
-        chat: summary(revision),
-        messages: revision === 1 ? turn(1) : [...turn(1), ...turn(2)],
-      }),
+      get: async (_id: string, after?: number) =>
+        after === undefined
+          ? { chat: summary(1), messages: turn(1) }
+          : { chat: summary(2), messages: turn(2), previous_revision: null, is_delta: true, context_start_index: null },
     });
     const store = await openedStore(storage);
 
@@ -298,7 +330,7 @@ describe('ChatStore saved chat synchronization (ADR-0001)', () => {
 
     revision = 2;
     await store.syncFromRemote();
-    expect(calls.at(-1)).toEqual(['get', 'chat-1']);
+    expect(calls.at(-1)).toEqual(['get', 'chat-1', 1]);
     expect(store.messages).toHaveLength(4);
     expect(store.activeRevision).toBe(2);
   });
@@ -307,6 +339,48 @@ describe('ChatStore saved chat synchronization (ADR-0001)', () => {
 });
 
 describe('ChatStore review regressions', () => {
+  test('a full snapshot replay brings in the other tab turn instead of a gapped delta', async () => {
+    const { storage } = makeStorage({
+      send: async () => ({ chat: summary(2), messages: [...turn(1), ...turn(2)], is_delta: false }),
+      get: async () => ({ chat: summary(0), messages: [] }),
+      list: async () => [summary(0)],
+    });
+    const store = await openedStore(storage);
+    store.setInput('Вопрос 1');
+    await store.sendMessage();
+    expect(store.messages.map((m) => m.id)).toEqual(['t1-user', 't1-assistant', 't2-user', 't2-assistant']);
+    expect(store.activeRevision).toBe(2);
+  });
+
+  test('out-of-order sync replies never roll the chat back', async () => {
+    const pending: Array<(d: ChatDetail) => void> = [];
+    let revision = 1;
+    const { storage, calls } = makeStorage({
+      list: async () => [summary(revision)],
+      get: (_id: string, after?: number) =>
+        after === undefined
+          ? Promise.resolve({ chat: summary(1), messages: turn(1) })
+          : new Promise<ChatDetail>((resolve) => pending.push(resolve)),
+    });
+    const store = await openedStore(storage);
+    revision = 3;
+    const first = store.syncFromRemote();
+    const second = store.syncFromRemote();
+    await second;
+    while (pending.length === 0) await Promise.resolve();
+    expect(calls.filter((c) => c[0] === 'get')).toHaveLength(2);
+
+    // A concurrent reply at revision 3 lands first, then a stale revision 2 one.
+    await (store as unknown as { applyDelta: (...a: unknown[]) => Promise<void> }).applyDelta(
+      storage, 'chat-1',
+      { chat: summary(3), messages: [turn(1, 'Pro')[1]], previous_revision: 1, is_delta: true },
+    );
+    pending[0]({ chat: summary(2), messages: [turn(1, 'Balanced')[1]], is_delta: true });
+    await first;
+    expect(store.activeRevision).toBe(3);
+    expect(store.messages[1].content).toBe('Pro');
+  });
+
   test('a stale list reply does not reset a chat created meanwhile', async () => {
     let releaseList: (v: ChatSummary[]) => void = () => {};
     let lists = 0;
@@ -316,7 +390,7 @@ describe('ChatStore review regressions', () => {
         return lists === 1 ? Promise.resolve([]) : new Promise<ChatSummary[]>((r) => { releaseList = r; });
       },
       create: async () => summary(0),
-      send: async () => ({ chat: summary(1), messages: turn(1) }),
+      send: async () => ({ chat: summary(1), messages: turn(1), previous_revision: 0, is_delta: true }),
     });
     const store = await openedStore(storage);
     const sync = store.syncFromRemote();
@@ -332,7 +406,7 @@ describe('ChatStore review regressions', () => {
     const { storage, calls } = makeStorage({
       list: async () => [],
       create: async () => summary(0),
-      send: async () => ({ chat: summary(1), messages: turn(1) }),
+      send: async () => ({ chat: summary(1), messages: turn(1), previous_revision: 0, is_delta: true }),
     });
     const store = new ChatStore(undefined, storage, undefined, () => {
       throw new Error('This BroadcastChannel is closed');
@@ -344,6 +418,21 @@ describe('ChatStore review regressions', () => {
     expect(store.error).toBeNull();
     expect(store.input).toBe('');
     expect(store.messages).toHaveLength(2);
+  });
+
+  test('guest history is trimmed to whole recent turns under the server limit', async () => {
+    const sizes: number[] = [];
+    const store = new ChatStore(async (history) => {
+      sizes.push(history.length);
+      return { role: 'assistant', content: 'ok', context_start_index: 0 };
+    });
+    for (let i = 0; i < 205; i += 1) {
+      store.setInput(`q${i}`);
+      await store.sendMessage();
+    }
+    expect(store.error).toBeNull();
+    expect(Math.max(...sizes) <= 399).toBe(true);
+    expect(sizes.at(-1)! % 2).toBe(1);
   });
 
   test('deleting a newly created chat in another tab resets draftId so the next send creates a fresh chat', async () => {
@@ -361,6 +450,8 @@ describe('ChatStore review regressions', () => {
       send: async (chatId: string) => ({
         chat: summary(1, chatId),
         messages: turn(1),
+        previous_revision: 0,
+        is_delta: true,
       }),
     });
     const store = new ChatStore(undefined, storage);
@@ -379,18 +470,5 @@ describe('ChatStore review regressions', () => {
     expect(createdIds[1] === createdIds[0]).toBe(false);
   });
 
-  test('guest history is trimmed to whole recent turns under the server limit', async () => {
-    const sizes: number[] = [];
-    const store = new ChatStore(async (history) => {
-      sizes.push(history.length);
-      return { role: 'assistant', content: 'ok', context_start_index: 0 };
-    });
-    for (let i = 0; i < 205; i += 1) {
-      store.setInput(`q${i}`);
-      await store.sendMessage();
-    }
-    expect(store.error).toBeNull();
-    expect(Math.max(...sizes) <= 399).toBe(true);
-    expect(sizes.at(-1)! % 2).toBe(1);
-  });
+
 });
