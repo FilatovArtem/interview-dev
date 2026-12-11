@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
+import { ChatApiError } from '@/api';
 import type { ChatMessage } from '@/api';
+import type { ChatDetail, ChatSummary, SavedMessage } from '@/api/chats';
 import { ChatStore } from './ChatStore';
 
 describe('ChatStore', () => {
@@ -121,7 +123,7 @@ describe('ChatStore', () => {
 test('retries a saved turn with the same IDs and restores history on a fresh store', async () => {
   const creates: string[] = [];
   const sends: string[] = [];
-  const chat = { id: '', title: 'Привет', updated_at: '2026-11-26T12:00:00Z' };
+  const chat = { id: '', title: 'Привет', revision: 1, updated_at: '2026-11-26T12:00:00Z' };
   const detail = {
     chat,
     messages: [
@@ -169,6 +171,49 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
   expect(reopened.messages).toEqual(detail.messages);
 });
 
+
+const T = '2026-11-26T12:00:00Z';
+const summary = (revision: number, id = 'chat-1'): ChatSummary => ({
+  id,
+  title: 'Чат',
+  revision,
+  updated_at: T,
+});
+const turn = (n: number, answer = `Ответ ${n}`): SavedMessage[] => [
+  { id: `t${n}-user`, role: 'user', content: `Вопрос ${n}` },
+  { id: `t${n}-assistant`, role: 'assistant', content: answer },
+];
+
+type Call = [string, ...unknown[]];
+function makeStorage(overrides: Partial<Record<string, (...args: never[]) => unknown>> = {}) {
+  const calls: Call[] = [];
+  const base = {
+    list: async (): Promise<ChatSummary[]> => [summary(1)],
+    create: async (): Promise<ChatSummary> => summary(0),
+    get: async (): Promise<ChatDetail> => ({ chat: summary(1), messages: turn(1) }),
+    rename: async (): Promise<ChatSummary> => summary(1),
+    delete: async (): Promise<void> => {},
+    send: async (): Promise<ChatDetail> => ({ chat: summary(2), messages: [] }),
+    ...overrides,
+  };
+  const storage = Object.fromEntries(
+    Object.entries(base).map(([name, fn]) => [
+      name,
+      (...args: unknown[]) => {
+        calls.push([name, ...args]);
+        return (fn as (...a: unknown[]) => unknown)(...args);
+      },
+    ]),
+  ) as unknown as typeof base;
+  return { storage, calls };
+}
+
+async function openedStore(storage: ReturnType<typeof makeStorage>['storage']) {
+  const store = new ChatStore(undefined, storage);
+  await store.loadChats();
+  return store;
+}
+
 describe('ChatStore server memory (ADR-0003)', () => {
   test('guest mode sends the full history and takes contextStartIndex from the server', async () => {
     const calls: ChatMessage[][] = [];
@@ -183,6 +228,155 @@ describe('ChatStore server memory (ADR-0003)', () => {
     expect(calls[2]).toHaveLength(5);
     expect(store.messages).toHaveLength(6);
     expect(store.contextStartIndex).toBe(2);
+  });
+});
+
+describe('ChatStore saved chat synchronization (ADR-0001)', () => {
+  test('on 409 keeps the draft, reloads history and resends over the new revision', async () => {
+    let sends = 0;
+    const { storage, calls } = makeStorage({
+      send: async () => {
+        sends += 1;
+        if (sends === 1) throw new ChatApiError('Чат изменился', 409, 'chat_changed');
+        return { chat: summary(3), messages: [...turn(1), ...turn(2), ...turn(3)] };
+      },
+      get: async () => sends === 0
+        ? { chat: summary(1), messages: turn(1) }
+        : { chat: summary(2), messages: [...turn(1), ...turn(2)] },
+    });
+    const store = await openedStore(storage);
+    store.setInput('Мой черновик');
+    await store.sendMessage();
+
+    expect(calls.find((c) => c[0] === 'send')?.slice(3)).toEqual(['Мой черновик', 1]);
+    expect(store.input).toBe('Мой черновик');
+    expect(store.error).toContain('другой вкладке');
+    expect(calls.at(-1)).toEqual(['get', 'chat-1']);
+    expect(store.messages).toHaveLength(4);
+    expect(store.activeRevision).toBe(2);
+
+    await store.sendMessage();
+    expect(calls.at(-1)?.slice(0, 1).concat(calls.at(-1)?.slice(3) ?? [])).toEqual(['send', 'Мой черновик', 2]);
+    expect(store.messages).toHaveLength(6);
+    expect(store.activeRevision).toBe(3);
+    expect(store.input).toBe('');
+  });
+
+  test('on 404 drops the deleted chat, refreshes the list and keeps the draft', async () => {
+    let deleted = false;
+    const { storage } = makeStorage({
+      list: async () => (deleted ? [summary(1, 'other')] : [summary(1)]),
+      send: async () => {
+        deleted = true;
+        throw new ChatApiError('Чат не найден', 404, 'chat_not_found');
+      },
+    });
+    const store = await openedStore(storage);
+    store.setInput('Не потеряй меня');
+    await store.sendMessage();
+
+    expect(store.activeChatId).toBeNull();
+    expect(store.messages).toEqual([]);
+    expect(store.activeRevision).toBe(0);
+    expect(store.chats.map((c) => c.id)).toEqual(['other']);
+    expect(store.input).toBe('Не потеряй меня');
+  });
+
+  test('syncFromRemote reloads the active chat only when the list shows a newer revision', async () => {
+    let revision = 1;
+    const { storage, calls } = makeStorage({
+      list: async () => [summary(revision)],
+      get: async () => ({
+        chat: summary(revision),
+        messages: revision === 1 ? turn(1) : [...turn(1), ...turn(2)],
+      }),
+    });
+    const store = await openedStore(storage);
+
+    await store.syncFromRemote();
+    expect(calls.filter((c) => c[0] === 'get')).toHaveLength(1);
+
+    revision = 2;
+    await store.syncFromRemote();
+    expect(calls.at(-1)).toEqual(['get', 'chat-1']);
+    expect(store.messages).toHaveLength(4);
+    expect(store.activeRevision).toBe(2);
+  });
+
+
+});
+
+describe('ChatStore review regressions', () => {
+  test('a stale list reply does not reset a chat created meanwhile', async () => {
+    let releaseList: (v: ChatSummary[]) => void = () => {};
+    let lists = 0;
+    const { storage } = makeStorage({
+      list: () => {
+        lists += 1;
+        return lists === 1 ? Promise.resolve([]) : new Promise<ChatSummary[]>((r) => { releaseList = r; });
+      },
+      create: async () => summary(0),
+      send: async () => ({ chat: summary(1), messages: turn(1) }),
+    });
+    const store = await openedStore(storage);
+    const sync = store.syncFromRemote();
+    store.setInput('Вопрос 1');
+    await store.sendMessage();
+    releaseList([]);
+    await sync;
+    expect(store.activeChatId).toBe('chat-1');
+    expect(store.messages).toHaveLength(2);
+  });
+
+  test('a throwing notify channel does not fail a saved send', async () => {
+    const { storage, calls } = makeStorage({
+      list: async () => [],
+      create: async () => summary(0),
+      send: async () => ({ chat: summary(1), messages: turn(1) }),
+    });
+    const store = new ChatStore(undefined, storage, undefined, () => {
+      throw new Error('This BroadcastChannel is closed');
+    });
+    await store.loadChats();
+    store.setInput('Вопрос 1');
+    await store.sendMessage();
+    expect(calls.filter((c) => c[0] === 'send')).toHaveLength(1);
+    expect(store.error).toBeNull();
+    expect(store.input).toBe('');
+    expect(store.messages).toHaveLength(2);
+  });
+
+  test('deleting a newly created chat in another tab resets draftId so the next send creates a fresh chat', async () => {
+    const createdIds: string[] = [];
+    let remoteDeleted = false;
+    const { storage } = makeStorage({
+      list: async () => (remoteDeleted ? [] : createdIds.length ? [summary(1, createdIds.at(-1)!)] : []),
+      create: async (id: string) => {
+        if (remoteDeleted && id === createdIds[0]) {
+          throw new ChatApiError('Чат не найден.', 404, 'chat_not_found');
+        }
+        createdIds.push(id);
+        return summary(0, id);
+      },
+      send: async (chatId: string) => ({
+        chat: summary(1, chatId),
+        messages: turn(1),
+      }),
+    });
+    const store = new ChatStore(undefined, storage);
+    store.setInput('Первое сообщение');
+    await store.sendMessage();
+    expect(createdIds).toHaveLength(1);
+
+    remoteDeleted = true;
+    await store.syncFromRemote();
+    expect(store.activeChatId).toBeNull();
+
+    store.setInput('Сообщение в новый чат');
+    await store.sendMessage();
+    expect(store.error).toBeNull();
+    expect(createdIds).toHaveLength(2);
+    expect(createdIds[1] === createdIds[0]).toBe(false);
   });
 
   test('guest history is trimmed to whole recent turns under the server limit', async () => {

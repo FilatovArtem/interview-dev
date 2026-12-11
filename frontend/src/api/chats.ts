@@ -4,6 +4,7 @@ import { apiRequest, jsonRequest } from './http';
 export interface ChatSummary {
   id: string;
   title: string;
+  revision: number;
   updated_at: string;
 }
 
@@ -24,9 +25,9 @@ export const savedChats = {
   rename: (id: string, title: string) =>
     apiRequest<ChatSummary>(`/api/chats/${id}`, jsonRequest('PATCH', { title })),
   delete: (id: string) => apiRequest<void>(`/api/chats/${id}`, { method: 'DELETE' }),
-  send: (chatId: string, id: string, content: string) =>
+  send: (chatId: string, id: string, content: string, expectedRevision: number) =>
     apiRequest<ChatDetail>(
       `/api/chats/${chatId}/messages`,
-      jsonRequest('POST', { id, content }),
+      jsonRequest('POST', { id, content, expected_revision: expectedRevision }),
     ),
 };

@@ -1,12 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import { sendChatMessage } from '@/api';
 import { logout, type Account } from '@/api/accounts';
 import { savedChats } from '@/api/chats';
-import { ChatStore } from '@/stores';
+import { CHAT_SYNC_CHANNEL, ChatStore } from '@/stores';
 import { ChatComposer } from './ChatComposer';
 import { ChatSidebar } from './ChatSidebar';
 import { MessageList } from './MessageList';
@@ -19,11 +19,43 @@ interface ChatViewProps {
 }
 
 export const ChatView = observer(({ store: providedStore, account, onSignedOut }: ChatViewProps) => {
+  // Created inside the effect: Strict Mode runs cleanup + setup again, so the channel the
+  // store posts to is always the live one (or null), never a closed instance.
+  const channelRef = useRef<BroadcastChannel | null>(null);
   const [store] = useState(
-    () => providedStore ?? new ChatStore(sendChatMessage, account ? savedChats : undefined, onSignedOut),
+    () =>
+      providedStore ??
+      new ChatStore(sendChatMessage, account ? savedChats : undefined, onSignedOut, () => {
+        try {
+          channelRef.current?.postMessage({ type: 'changed' });
+        } catch {
+          // Closed channel: other tabs catch up on focus.
+        }
+      }),
   );
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!account) return;
+    const channel =
+      typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHAT_SYNC_CHANNEL) : null;
+    channelRef.current = channel;
+    const sync = () => void store.syncFromRemote();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') sync();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', sync);
+    channel?.addEventListener('message', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', sync);
+      channel?.removeEventListener('message', sync);
+      channel?.close();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, [account, store]);
 
   useEffect(() => {
     if (account) void store.loadChats();

@@ -10,17 +10,21 @@ export interface UiChatMessage extends ChatMessage {
 
 export type SendChatFn = (messages: ChatMessage[]) => Promise<ChatReply>;
 
+export const CHAT_SYNC_CHANNEL = 'chad-chat-sync';
 // Guest requests stay under the server limits (400 messages, 1 000 000 chars; ADR-0005 п. 5).
 const GUEST_MAX_MESSAGES = 399;
 const GUEST_MAX_CHARS = 900_000;
 const GUEST_MAX_ASSISTANT_CHARS = 100_000;
 
+type Storage = typeof savedChats;
+
 export class ChatStore {
   messages: UiChatMessage[] = [];
   pendingMessage: UiChatMessage | null = null;
   input = '';
-  contextStartIndex = 0;
   isLoading = false;
+  contextStartIndex = 0;
+  activeRevision = 0;
   isNavigating = false;
   error: string | null = null;
   navigationError: string | null = null;
@@ -30,15 +34,29 @@ export class ChatStore {
   private sequence = 0;
   private draftId: string | null = null;
   private failedTurn: { id: string; content: string } | null = null;
+  private isSyncing = false;
+  private pendingSync = false;
 
   constructor(
     private readonly sendChat: SendChatFn = sendChatMessage,
     private readonly storage?: typeof savedChats,
     private readonly onUnauthorized?: () => void,
+    private readonly notify?: () => void,
   ) {
-    makeAutoObservable<ChatStore, 'sendChat' | 'storage' | 'onUnauthorized' | 'sequence'>(
+    makeAutoObservable<
+      ChatStore,
+      'sendChat' | 'storage' | 'onUnauthorized' | 'notify' | 'sequence' | 'isSyncing' | 'pendingSync'
+    >(
       this,
-      { sendChat: false, storage: false, onUnauthorized: false, sequence: false },
+      {
+        sendChat: false,
+        storage: false,
+        onUnauthorized: false,
+        notify: false,
+        sequence: false,
+        isSyncing: false,
+        pendingSync: false,
+      },
       { autoBind: true },
     );
   }
@@ -102,6 +120,7 @@ export class ChatStore {
     await this.navigate(async (storage) => {
       const chat = await storage.rename(id, title);
       runInAction(() => this.updateChat(chat));
+      this.safeNotify();
     });
   }
 
@@ -115,6 +134,7 @@ export class ChatStore {
           this.resetActiveChat();
         }
       });
+      this.safeNotify();
     });
   }
 
@@ -135,11 +155,14 @@ export class ChatStore {
     this.error = null;
     this.isLoading = true;
 
+    let chatId: string | null = null;
     try {
       if (this.storage) {
-        const chatId = await this.ensureChat(this.storage);
-        const detail = await this.storage.send(chatId, turnId, content);
-        runInAction(() => this.applySnapshot(detail));
+        const storage = this.storage;
+        chatId = await this.ensureChat(storage);
+        const detail = await storage.send(chatId, turnId, content, this.activeRevision);
+        runInAction(() => this.applyCurrentSnapshot(detail));
+        this.safeNotify();
       } else {
         const { history, offset } = guestHistory([...this.messages, userMessage]);
         const { context_start_index, ...reply } = await this.sendChat(history);
@@ -155,11 +178,84 @@ export class ChatStore {
         this.input = content;
         this.error = this.describeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.');
       });
+      if (chatId) await this.recoverFromConflict(err, chatId);
     } finally {
       runInAction(() => {
         this.pendingMessage = null;
         this.isLoading = false;
       });
+    }
+  }
+
+  /** Pull changes made in other tabs or devices. */
+  async syncFromRemote(): Promise<void> {
+    const storage = this.storage;
+    if (!storage || this.busy) return;
+    if (this.isSyncing) {
+      this.pendingSync = true;
+      return;
+    }
+    this.isSyncing = true;
+    const chatId = this.activeChatId;
+    try {
+      const chats = await storage.list();
+      // The list was taken before any send/new chat started meanwhile: it is stale for that.
+      if (this.busy || this.activeChatId !== chatId) return;
+      const active = chats.find((chat) => chat.id === chatId);
+      runInAction(() => {
+        this.chats = chats;
+        if (chatId && !active) {
+          this.resetActiveChat();
+          this.failedTurn = null;
+          this.draftId = null;
+        }
+      });
+      if (chatId && active && (active.revision ?? 0) > this.activeRevision) {
+        await this.syncActiveChat(storage, chatId);
+      }
+    } catch (err) {
+      this.describeError(err, '');
+    } finally {
+      this.isSyncing = false;
+      if (this.pendingSync) {
+        this.pendingSync = false;
+        void this.syncFromRemote();
+      }
+    }
+  }
+
+  private async syncActiveChat(storage: Storage, chatId: string): Promise<void> {
+    const detail = await storage.get(chatId);
+    runInAction(() => this.applyCurrentSnapshot(detail));
+  }
+
+  private applyCurrentSnapshot(detail: ChatDetail): void {
+    if (this.activeChatId === detail.chat.id && detail.chat.revision >= this.activeRevision) {
+      this.applySnapshot(detail);
+    }
+  }
+
+  private async recoverFromConflict(err: unknown, chatId: string): Promise<void> {
+    const storage = this.storage;
+    if (!storage || !(err instanceof ChatApiError)) return;
+    try {
+      if (err.status === 409) {
+        runInAction(() => {
+          this.error = 'Чат изменился в другой вкладке. Мы загрузили новые сообщения — отправьте ещё раз.';
+        });
+        await this.syncActiveChat(storage, chatId);
+      } else if (err.status === 404) {
+        runInAction(() => {
+          this.resetActiveChat();
+          this.failedTurn = null;
+          this.draftId = null;
+          this.error = 'Чат был удалён. Сообщение сохранено — его можно отправить в новый чат.';
+        });
+        const chats = await storage.list();
+        runInAction(() => { this.chats = chats; });
+      }
+    } catch (syncErr) {
+      this.describeError(syncErr, '');
     }
   }
 
@@ -170,8 +266,11 @@ export class ChatStore {
     const chat = await storage.create(id);
     runInAction(() => {
       this.activeChatId = chat.id;
+      this.activeRevision = chat.revision ?? 0;
+      this.contextStartIndex = 0;
       this.updateChat(chat);
     });
+    this.safeNotify();
     return chat.id;
   }
 
@@ -196,16 +295,18 @@ export class ChatStore {
     this.applySnapshot(detail);
   }
 
+  private applySnapshot(detail: ChatDetail): void {
+    this.messages = detail.messages;
+    this.activeRevision = detail.chat.revision ?? 0;
+    this.contextStartIndex = detail.context_start_index ?? 0;
+    this.updateChat(detail.chat);
+  }
+
   private resetActiveChat(): void {
     this.activeChatId = null;
     this.messages = [];
+    this.activeRevision = 0;
     this.contextStartIndex = 0;
-  }
-
-  private applySnapshot(detail: ChatDetail): void {
-    this.messages = detail.messages;
-    this.contextStartIndex = detail.context_start_index ?? 0;
-    this.updateChat(detail.chat);
   }
 
   private updateChat(chat: ChatSummary): void {
@@ -219,6 +320,15 @@ export class ChatStore {
     this.error = null;
     this.failedTurn = null;
     this.draftId = null;
+  }
+
+  /** Cross-tab notification is best effort: it must never fail a completed operation. */
+  private safeNotify(): void {
+    try {
+      this.notify?.();
+    } catch {
+      // A closed or unavailable channel only delays other tabs until focus.
+    }
   }
 
   private describeError(error: unknown, fallback: string): string {

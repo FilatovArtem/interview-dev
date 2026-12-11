@@ -35,6 +35,7 @@ class ChatSummary(BaseModel):
 
     id: UUID
     title: str
+    revision: int
     updated_at: datetime
 
 
@@ -76,6 +77,7 @@ class SendTurn(BaseModel):
     memory_limit: StrictInt | None = Field(
         default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
     )
+    expected_revision: StrictInt | None = Field(default=None, ge=0)
 
 
 def _detail(chat: Chat, turns: list[ChatTurn], settings: Settings | None) -> ChatDetail:
@@ -154,6 +156,7 @@ async def send_message(
             payload.content,
             service,
             memory_limit=payload.memory_limit,
+            expected_revision=payload.expected_revision,
         ),
         service.settings if payload.memory_limit is None else None,
     )
