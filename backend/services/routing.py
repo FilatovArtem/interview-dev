@@ -138,8 +138,6 @@ def _is_code(text: str) -> bool:
 
 
 def _complexity_reasons(messages: Sequence[dict[str, str]]) -> tuple[str, ...]:
-    if any(m['role'] == 'system' for m in messages):
-        return ('digest_present',)
     users = [m['content'] for m in messages if m['role'] == 'user']
     reasons: list[str] = []
     if any(len(text) > MAX_SIMPLE_MESSAGE_CHARS for text in users):
@@ -199,14 +197,14 @@ def _simple_reason(messages: Sequence[dict[str, str]]) -> str | None:
 
 
 def decide_route(
-    messages: Sequence[dict[str, str]], *, floor: RouteTier | None = None
+    messages: Sequence[dict[str, str]], *, floor: RouteTier | None = None, has_digest: bool = False
 ) -> RouteDecision:
     """Balanced is the safe default; fast needs no complexity AND a positive simple match.
 
     The auto path never picks pro: a pro floor is clamped to balanced.
     """
     auto_floor: RouteTier | None = 'balanced' if floor == 'pro' else floor
-    reasons = _complexity_reasons(messages)
+    reasons = ('digest_present',) if has_digest else _complexity_reasons(messages)
     auto: RouteTier = 'balanced'
     if not reasons:
         simple = _simple_reason(messages)

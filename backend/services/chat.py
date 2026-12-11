@@ -86,8 +86,9 @@ def _truncate_preview(text: str, max_length: int = 80) -> str:
     return f'{text[: max_length - 1]}…'
 
 
-def _generate_demo_reply(messages: list[dict[str, str]]) -> str:
-    user_messages = [m['content'] for m in messages if m['role'] == 'user']
+def _generate_demo_reply(messages: list[dict[str, str]], *, has_digest: bool) -> str:
+    dialogue = messages[1:] if has_digest else messages
+    user_messages = [m['content'] for m in dialogue if m['role'] == 'user']
     last_user = user_messages[-1]
 
     if len(user_messages) == 1:
@@ -270,6 +271,7 @@ class ChatService:
         messages: list[dict[str, str]],
         *,
         floor: RouteTier | None = None,
+        has_digest: bool = False,
         subject_key: str | None = None,
         trigger: Trigger = 'auto',
         previous_served_tier: RouteTier | None = None,
@@ -286,7 +288,7 @@ class ChatService:
 
         # Auto never pins or serves pro: a pro floor is clamped to balanced.
         auto_floor: RouteTier | None = 'balanced' if floor == 'pro' else floor
-        decision = decide_route(messages, floor=auto_floor)
+        decision = decide_route(messages, floor=auto_floor, has_digest=has_digest)
         arm = assign_arm(self._settings, subject_key)
         decided = decision.decided_tier
         if trigger == 'escalate':
@@ -332,7 +334,9 @@ class ChatService:
         )
         if mode == 'demo' or custom:
             content = (
-                await self.generate_reply(messages) if custom else _generate_demo_reply(messages)
+                await self.generate_reply(messages)
+                if custom
+                else _generate_demo_reply(messages, has_digest=has_digest)
             )
             attempt = record(
                 1,

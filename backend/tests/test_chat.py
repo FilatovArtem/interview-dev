@@ -359,7 +359,7 @@ def test_validation_rejects_invalid_memory_limit(
 
 
 def test_guest_chat_default_policy_compacts_long_history_and_reports_boundary(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv('CHAT_MODE', 'demo')
     monkeypatch.setenv('CONTEXT_CHAR_BUDGET', '5000')
@@ -371,6 +371,10 @@ def test_guest_chat_default_policy_compacts_long_history_and_reports_boundary(
         ]
     resp = client.post('/api/chat', json={'messages': history})
     assert resp.status_code == 200
+    attempts = [
+        json.loads(r.getMessage()) for r in caplog.records if r.name == 'telemetry.attempts'
+    ]
+    assert attempts[-1]['reasons'] == ['digest_present']
     start = resp.json()['context_start_index']
     completed = [*history, resp.json()['message']]
     assert start > 0 and completed[start]['role'] == 'user'

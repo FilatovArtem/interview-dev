@@ -232,6 +232,6 @@ def test_saved_chat_default_policy_keeps_pin_and_reports_turn_boundary(client, m
     start = last.json()['context_start_index']
     assert start > 0 and start % 2 == 0
     assert api.get(f'/api/chats/{chat_id}').json()['context_start_index'] == start
-    assert seen[-1][0]['role'] == 'system' and 'CHAD-PIN-742' in seen[-1][0]['content']
+    assert seen[-1][0]['role'] == 'user' and 'CHAD-PIN-742' in seen[-1][0]['content']
     assert seen[-1][1]['role'] == 'user'
     assert len(last.json()['messages']) == 26

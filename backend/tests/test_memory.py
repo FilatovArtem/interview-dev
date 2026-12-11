@@ -19,13 +19,10 @@ def _turns(n: int, answer: str = BIG) -> list[tuple[dict[str, str], ...]]:
     ]
 
 
-def _first_dialog_message(messages: list[dict[str, str]]) -> dict[str, str]:
-    return next(m for m in messages if m['role'] != 'system')
-
-
 def test_short_history_is_fully_verbatim_without_digest() -> None:
     turns = _turns(3)
     built = build_context(turns, 'Сейчас', char_budget=48_000)
+    assert not built.has_digest
     assert built.verbatim_start_turn == 0
     assert built.messages == [m for t in turns for m in t] + [{'role': 'user', 'content': 'Сейчас'}]
 
@@ -34,12 +31,12 @@ def test_overflow_keeps_whole_pairs_and_pins_early_facts_in_digest() -> None:
     turns = _turns(30)
     turns[0] = ({'role': 'user', 'content': 'Код доступа CHAD-PIN-742'}, turns[0][1])
     built = build_context(turns, 'Какой код?', char_budget=10_000, epoch_step=4)
-    first = _first_dialog_message(built.messages)
-    assert first['role'] == 'user'
+    assert built.messages[1] == turns[built.verbatim_start_turn][0]
     assert built.verbatim_start_turn % 4 == 0
     assert built.verbatim_start_turn > 0
     digest = built.messages[0]
-    assert digest['role'] == 'system'
+    assert digest['role'] == 'user'
+    assert built.has_digest
     assert 'CHAD-PIN-742' in digest['content']
     assert BIG not in digest['content']
     assert built.messages[-1] == {'role': 'user', 'content': 'Какой код?'}
@@ -90,7 +87,7 @@ def test_single_huge_last_turn_still_builds_valid_context() -> None:
     ]
     built = build_context(turns, 'дальше', char_budget=10_000)
     assert built.verbatim_start_turn == 5
-    assert _first_dialog_message(built.messages) == {'role': 'user', 'content': 'дай всё'}
+    assert built.messages[1] == {'role': 'user', 'content': 'дай всё'}
 
 
 def test_group_turns_handles_irregular_guest_history() -> None:
@@ -151,6 +148,7 @@ def test_digest_omitted_when_budget_cannot_fit_entries() -> None:
     assert build_user_turn_digest(_turns(5), char_budget=50, entry_max_chars=600) == ''
     built = build_context(_turns(30), 'q', char_budget=5_000, digest_char_budget=50)
     assert built.verbatim_start_turn > 0
+    assert not built.has_digest
     assert built.messages[0]['role'] == 'user'
 
 

@@ -343,6 +343,12 @@ def test_delta_divider_and_replay_of_older_turn(client):  # noqa: F811
         json={'attempt_id': str(uuid4()), 'expected_revision': 31, 'delta': True},
     ).json()
     assert escalated['context_start_index'] == last['context_start_index'] > 0
+    attempts = _db(
+        select(TurnAttempt.trigger, TurnAttempt.reasons)
+        .where(TurnAttempt.chat_id == UUID(chat_id), TurnAttempt.turn_id == UUID(turn))
+        .order_by(TurnAttempt.attempt_no)
+    )
+    assert attempts == [('auto', 'digest_present'), ('escalate', 'digest_present')]
 
     old = first['messages'][0]['turn_id']
     replay = api.post(

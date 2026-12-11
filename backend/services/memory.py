@@ -46,6 +46,7 @@ def stored_turns(turns: Sequence[StoredTurn]) -> list[Turn]:
 class BuiltContext:
     messages: list[Message]
     verbatim_start_turn: int
+    has_digest: bool
 
 
 def apply_sliding_window(messages: list[Message], limit: int | None) -> list[Message]:
@@ -170,6 +171,7 @@ def build_context(
     """Whole turns verbatim within the budget; the start moves in `epoch_step` jumps."""
     start = compute_verbatim_start_turn(turns, len(current), char_budget, epoch_step)
     messages = [message for turn in turns[start:] for message in turn]
+    digest = ''
     if start > 0:
         digest = build_user_turn_digest(
             turns[:start],
@@ -177,9 +179,9 @@ def build_context(
             entry_max_chars=digest_entry_max_chars,
         )
         if digest:
-            messages.insert(0, {'role': 'system', 'content': digest})
+            messages.insert(0, {'role': 'user', 'content': digest})
     messages.append({'role': 'user', 'content': current})
-    return BuiltContext(messages, verbatim_start_turn=start)
+    return BuiltContext(messages, verbatim_start_turn=start, has_digest=bool(digest))
 
 
 def verbatim_start_from_settings(turns: Sequence[Turn], settings: Settings) -> int:

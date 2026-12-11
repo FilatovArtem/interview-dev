@@ -89,8 +89,11 @@ def test_simple_last_message_after_non_simple_turn_stays_balanced() -> None:
 
 def test_long_context_and_digest_go_balanced() -> None:
     assert decide_route(_u(*['слово ' * 90] * 6)).reasons == ('long_context',)
-    digest = [{'role': 'system', 'content': 'digest'}, *_u('Спасибо')]
-    assert decide_route(digest).reasons == ('digest_present',)
+    simple = _u('Привет', 'Спасибо')
+    assert decide_route(simple).decided_tier == 'fast'
+    with_digest = decide_route(simple, has_digest=True)
+    assert with_digest.decided_tier == 'balanced'
+    assert with_digest.reasons == ('digest_present',)
 
 
 def test_floor_is_monotonic_and_auto_never_pro() -> None:

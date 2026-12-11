@@ -98,14 +98,16 @@ async def create_chat_reply(
         user = await accounts.current_user(request.cookies.get(SESSION_COOKIE))
         subject_key = str(user.id)
     history = [{'role': item.role, 'content': item.content} for item in payload.messages]
+    has_digest = False
     if payload.memory_limit is not None:
         context = apply_sliding_window(history, payload.memory_limit)
     else:
-        context = build_context_from_settings(
+        built = build_context_from_settings(
             group_turns(history[:-1]), history[-1]['content'], service.settings
-        ).messages
+        )
+        context, has_digest = built.messages, built.has_digest
     try:
-        generation = await service.generate(context, subject_key=subject_key)
+        generation = await service.generate(context, subject_key=subject_key, has_digest=has_digest)
     except ChatServiceError as exc:
         log_attempts(exc.attempts)
         raise

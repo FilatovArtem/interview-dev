@@ -137,10 +137,12 @@ class ChatStorage:
             last = memory_limit // 2 if memory_limit is not None and delta else None
             async with self.session.begin():
                 turns = await self._history(chat_id, revision, last=last)
+            has_digest = False
             if memory_limit is None:
-                context = build_context_from_settings(
+                built = build_context_from_settings(
                     stored_turns(turns), content, service.settings
-                ).messages
+                )
+                context, has_digest = built.messages, built.has_digest
             else:
                 history = [message for turn in stored_turns(turns) for message in turn]
                 history.append({'role': 'user', 'content': content})
@@ -149,6 +151,7 @@ class ChatStorage:
                 await service.generate(
                     context,
                     floor=floor,
+                    has_digest=has_digest,
                     subject_key=str(owner_id),
                     timeout_seconds=_remaining(deadline),
                 )
@@ -257,10 +260,11 @@ class ChatStorage:
                 turns = await self._history(chat_id, target.position - 1)
             context = build_context_from_settings(
                 stored_turns(turns), question, service.settings
-            ).messages
+            )
             generation = _valid(
                 await service.generate(
-                    context,
+                    context.messages,
+                    has_digest=context.has_digest,
                     floor=floor,
                     subject_key=str(owner_id),
                     trigger='escalate',
