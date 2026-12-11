@@ -222,6 +222,36 @@ def test_chad_mode_success_with_mock_transport(client: TestClient) -> None:
             'chad_model_error',
         ),
         (
+            400,
+            {'error': {'message': 'RAW_CTX', 'code': 'context_length_exceeded'}},
+            400,
+            'context_length_exceeded',
+        ),
+        (
+            400,
+            {
+                'error': {
+                    'message': 'RAW_CTX: maximum context length is 8192 tokens',
+                    'type': 'invalid_request_error',
+                    'param': 'messages',
+                }
+            },
+            400,
+            'context_length_exceeded',
+        ),
+        (
+            400,
+            {
+                'error': {
+                    'message': 'RAW_BAD_ROLE',
+                    'type': 'invalid_request_error',
+                    'param': 'messages',
+                }
+            },
+            503,
+            'chad_unavailable',
+        ),
+        (
             503,
             {'error': {'message': 'RAW_UPSTREAM_TRACEBACK'}},
             503,
@@ -326,3 +356,61 @@ def test_validation_rejects_invalid_memory_limit(
     )
     assert resp.status_code == 422
     assert resp.json()['code'] == 'validation_error'
+
+
+@pytest.mark.parametrize(
+    'messages',
+    [
+        [{'role': 'user', 'content': 'x' * 20_001}],
+        [{'role': 'assistant', 'content': 'x' * 100_001}, {'role': 'user', 'content': 'ok'}],
+        [{'role': 'user', 'content': 'ok'}] * 401,
+        [{'role': 'user', 'content': 'a\x00b'}],
+        [{'role': 'assistant', 'content': 'x' * 99_000}, {'role': 'user', 'content': 'ok'}] * 11,
+    ],
+)
+def test_guest_chat_rejects_oversized_input(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, str]]
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    resp = client.post('/api/chat', json={'messages': messages})
+    assert resp.status_code == 422
+    assert resp.json()['code'] == 'validation_error'
+
+
+def test_guest_chat_accepts_long_assistant_reply_in_history(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    messages = [
+        {'role': 'user', 'content': 'q'},
+        {'role': 'assistant', 'content': 'x' * 50_000},
+        {'role': 'user', 'content': 'ещё'},
+    ]
+    assert client.post('/api/chat', json={'messages': messages}).status_code == 200
+
+
+def test_too_many_messages_has_russian_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'ok'}] * 401})
+    assert resp.json()['detail'] == 'История не может содержать больше 400 сообщений.'
+
+
+@pytest.mark.parametrize('value', ['0', 'abc'])
+def test_invalid_context_budget_returns_configuration_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    monkeypatch.setenv('CONTEXT_CHAR_BUDGET', value)
+    resp = client.post('/api/chat', json={'messages': [{'role': 'user', 'content': 'Привет'}]})
+    assert resp.status_code == 500
+    assert resp.json()['code'] == 'configuration_error'
+    assert client.get('/api/health').json()['mode'] == 'invalid'
+
+
+def test_health_reports_invalid_chat_mode(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'unknown')
+    assert client.get('/api/health').json()['mode'] == 'invalid'

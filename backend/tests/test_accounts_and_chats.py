@@ -208,3 +208,27 @@ def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
     assert len(api.get(f'/api/chats/{chat_id}').json()['messages']) == 8
     invalid = api.post(url, json={'id': str(uuid4()), 'content': 'Ок', 'memory_limit': 0})
     assert invalid.status_code == 422
+
+
+def test_saved_chat_default_policy_keeps_pin_in_context(client, monkeypatch):
+    api, suffix = client
+    monkeypatch.setenv('CONTEXT_CHAR_BUDGET', '600')
+    assert make_account(api, f'first-{suffix}').status_code == 201
+    chat_id = api.post('/api/chats', json={}).json()['id']
+    url = f'/api/chats/{chat_id}/messages'
+    seen: list[list[dict[str, str]]] = []
+
+    class SpyChatService(ChatService):
+        async def generate_reply(self, history):
+            seen.append(list(history))
+            return 'a' * 100
+
+    app.dependency_overrides[get_chat_service] = lambda: SpyChatService()
+    first = api.post(url, json={'id': str(uuid4()), 'content': 'Код CHAD-PIN-742'})
+    assert first.status_code == 200
+    for i in range(12):
+        last = api.post(url, json={'id': str(uuid4()), 'content': f'Вопрос {i}'})
+        assert last.status_code == 200
+    assert seen[-1][0]['role'] == 'system' and 'CHAD-PIN-742' in seen[-1][0]['content']
+    assert seen[-1][1]['role'] == 'user'
+    assert len(last.json()['messages']) == 26

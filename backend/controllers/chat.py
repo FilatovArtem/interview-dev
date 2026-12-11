@@ -1,12 +1,24 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator
+from pydantic import BaseModel, Field, StrictInt, StrictStr, field_validator, model_validator
 
+from config import Settings, load_settings
 from db import database_enabled
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService, ChatServiceError
-from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT, apply_sliding_window
+from services.memory import (
+    MAX_MEMORY_LIMIT,
+    MIN_MEMORY_LIMIT,
+    apply_sliding_window,
+    build_context_from_settings,
+    group_turns,
+)
+
+MAX_USER_MESSAGE_CHARS = 20_000
+MAX_ASSISTANT_MESSAGE_CHARS = 100_000
+MAX_HISTORY_MESSAGES = 400
+MAX_TOTAL_HISTORY_CHARS = 1_000_000
 
 
 class ChatMessage(BaseModel):
@@ -19,22 +31,37 @@ class ChatMessage(BaseModel):
         stripped = value.strip()
         if not stripped:
             raise ValueError('Текст сообщения не может быть пустым.')
+        if '\x00' in stripped:
+            raise ValueError('Сообщение не должно содержать нулевые байты.')
         return stripped
 
 
+class GuestMessage(ChatMessage):
+    @model_validator(mode='after')
+    def validate_length(self) -> 'GuestMessage':
+        limit = MAX_USER_MESSAGE_CHARS if self.role == 'user' else MAX_ASSISTANT_MESSAGE_CHARS
+        if len(self.content) > limit:
+            raise ValueError(f'Сообщение длиннее {limit} символов.')
+        return self
+
+
 class ChatRequest(BaseModel):
-    messages: list[ChatMessage]
+    messages: list[GuestMessage] = Field(max_length=MAX_HISTORY_MESSAGES)
     memory_limit: StrictInt | None = Field(
         default=None, ge=MIN_MEMORY_LIMIT, le=MAX_MEMORY_LIMIT
     )
 
     @field_validator('messages')
     @classmethod
-    def validate_messages(cls, value: list[ChatMessage]) -> list[ChatMessage]:
+    def validate_messages(cls, value: list[GuestMessage]) -> list[GuestMessage]:
         if len(value) == 0:
             raise ValueError('История сообщений не может быть пустой.')
         if value[-1].role != 'user':
             raise ValueError('Последнее сообщение в истории должно быть от пользователя.')
+        if sum(len(item.content) for item in value) > MAX_TOTAL_HISTORY_CHARS:
+            raise ValueError(
+                f'Суммарный размер истории превышает {MAX_TOTAL_HISTORY_CHARS} символов.'
+            )
         return value
 
 
@@ -45,11 +72,15 @@ class ChatResponse(BaseModel):
 router = APIRouter(prefix='/api', tags=['chat'])
 
 
-def get_chat_service() -> ChatService:
+def get_settings() -> Settings:
     try:
-        return ChatService()
+        return load_settings()
     except ValueError as exc:
         raise ChatServiceError(500, 'configuration_error', str(exc)) from exc
+
+
+def get_chat_service() -> ChatService:
+    return ChatService(settings=get_settings())
 
 
 @router.post('/chat', response_model=ChatResponse)
@@ -62,6 +93,11 @@ async def create_chat_reply(
         accounts = await request.state.dishka_container.get(AccountService)
         await accounts.current_user(request.cookies.get(SESSION_COOKIE))
     history = [{'role': item.role, 'content': item.content} for item in payload.messages]
-    history = apply_sliding_window(history, payload.memory_limit)
-    reply_text = await service.generate_reply(history)
+    if payload.memory_limit is not None:
+        context = apply_sliding_window(history, payload.memory_limit)
+    else:
+        context = build_context_from_settings(
+            group_turns(history[:-1]), history[-1]['content'], service.settings
+        ).messages
+    reply_text = await service.generate_reply(context)
     return ChatResponse(message=ChatMessage(role='assistant', content=reply_text))

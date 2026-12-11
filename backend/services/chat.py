@@ -2,6 +2,7 @@ from config import Settings, load_settings
 from integrations.chad import (
     ChadAuthError,
     ChadClient,
+    ChadContextLengthError,
     ChadModelError,
     ChadQuotaError,
     ChadTimeoutError,
@@ -53,6 +54,10 @@ class ChatService:
         self._settings = settings if settings is not None else load_settings()
         self._chad_client = chad_client
 
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
     async def generate_reply(self, messages: list[dict[str, str]]) -> str:
         mode = self._settings.chat_mode
         if mode == 'demo':
@@ -87,6 +92,13 @@ class ChatService:
                 'chad_model_error',
                 'Выбранная модель Chad недоступна. Проверьте CHAD_MODEL и список моделей в '
                 'GET /api/v1/models.',
+            ) from exc
+        except ChadContextLengthError as exc:
+            raise ChatServiceError(
+                400,
+                'context_length_exceeded',
+                'Превышен допустимый размер контекста для модели. '
+                'Начните новый чат или сократите сообщение.',
             ) from exc
         except ChadTimeoutError as exc:
             raise ChatServiceError(

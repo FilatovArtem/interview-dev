@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from config import load_env_files, load_settings
+from config import CHAT_MODES, load_env_files, load_settings
 from controllers.auth import router as auth_router
 from controllers.chat import router as chat_router
 from controllers.chats import router as chats_router
@@ -66,6 +66,8 @@ def _format_validation_error(exc: RequestValidationError) -> str:
         return 'Сообщения должны содержать только текст.'
     if err_type == 'literal_error':
         return 'Поддерживаются только роли user и assistant.'
+    if field == ('messages',) and err_type == 'too_long':
+        return 'История не может содержать больше 400 сообщений.'
     if err_type == 'list_type':
         return 'Поле messages должно быть списком сообщений.'
     if err_type == 'missing':
@@ -111,6 +113,8 @@ async def health() -> dict[str, str | bool]:
     try:
         mode = load_settings().chat_mode
     except ValueError:
+        mode = 'invalid'
+    if mode not in CHAT_MODES:
         mode = 'invalid'
     return {'status': 'ok', 'mode': mode, 'accounts_enabled': database_enabled()}
 

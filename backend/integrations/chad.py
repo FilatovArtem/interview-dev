@@ -22,6 +22,10 @@ class ChadModelError(ChadClientError):
     """Configured model is unavailable or not found in Chad API."""
 
 
+class ChadContextLengthError(ChadClientError):
+    """Request context exceeds the model's context window."""
+
+
 class ChadUnavailableError(ChadClientError):
     """Upstream Chad API failure, network failure, or malformed payload."""
 
@@ -30,25 +34,37 @@ class ChadTimeoutError(ChadUnavailableError):
     """Timeout waiting for response from Chad API."""
 
 
-def _extract_error_meta(response: httpx.Response) -> tuple[str | None, str | None]:
-    """Read only safe error classification fields from a JSON response."""
+_CONTEXT_LENGTH_MARKERS = ('context_length', 'maximum context', 'too many tokens', 'too long')
+
+
+def _extract_error_meta(
+    response: httpx.Response,
+) -> tuple[str | None, str | None, str | None, bool]:
+    """Read safe classification fields; the raw message is only checked for length markers."""
     try:
         payload = response.json()
     except ValueError:
-        return None, None
+        return None, None, None, False
 
     if not isinstance(payload, dict):
-        return None, None
+        return None, None, None, False
 
     error_obj = payload.get('error')
     if not isinstance(error_obj, dict):
-        return None, None
+        return None, None, None, False
 
     error_type = error_obj.get('type')
     error_param = error_obj.get('param')
+    error_code = error_obj.get('code')
+    message = error_obj.get('message')
+    mentions_length = isinstance(message, str) and any(
+        marker in message.lower() for marker in _CONTEXT_LENGTH_MARKERS
+    )
     return (
         error_type if isinstance(error_type, str) else None,
         error_param if isinstance(error_param, str) else None,
+        error_code if isinstance(error_code, str) else None,
+        mentions_length,
     )
 
 
@@ -131,7 +147,7 @@ class ChadClient:
 
     def _raise_for_error_status(self, response: httpx.Response) -> None:
         status_code = response.status_code
-        error_type, error_param = _extract_error_meta(response)
+        error_type, error_param, error_code, mentions_length = _extract_error_meta(response)
         logger.warning(
             'Chad API returned error status',
             extra={'status_code': status_code, 'error_type': error_type},
@@ -148,5 +164,10 @@ class ChadClient:
             and (error_param == 'model' or error_type == 'model_not_found')
         ):
             raise ChadModelError('Chad model is unavailable.')
+
+        if status_code in (400, 413) and (
+            status_code == 413 or error_code == 'context_length_exceeded' or mentions_length
+        ):
+            raise ChadContextLengthError('Chad API context length exceeded.')
 
         raise ChadUnavailableError(f'Chad API error status {status_code}.')

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Chat, ChatTurn
 from services.chat import ChatService, ChatServiceError
-from services.memory import apply_sliding_window
+from services.memory import apply_sliding_window, build_context_from_settings, stored_turns
 
 DEFAULT_TITLE = 'Новый чат'
 
@@ -65,16 +65,14 @@ class ChatStorage:
         if self._already_saved(turns, turn_id, content):
             return chat, turns
         revision = chat.revision
-        history = []
-        for turn in turns:
-            history.extend(
-                (
-                    {'role': 'user', 'content': turn.user_content},
-                    {'role': 'assistant', 'content': turn.assistant_content},
-                )
-            )
-        history.append({'role': 'user', 'content': content})
-        context = apply_sliding_window(history, memory_limit)
+        if memory_limit is None:
+            context = build_context_from_settings(
+                stored_turns(turns), content, service.settings
+            ).messages
+        else:
+            history = [message for turn in stored_turns(turns) for message in turn]
+            history.append({'role': 'user', 'content': content})
+            context = apply_sliding_window(history, memory_limit)
         answer = (await service.generate_reply(context)).strip()
         if not answer or '\0' in answer:
             raise ChatServiceError(502, 'invalid_reply', 'Получен некорректный ответ модели.')
