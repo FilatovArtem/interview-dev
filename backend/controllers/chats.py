@@ -6,12 +6,18 @@ from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
-from controllers.chat import ChatMessage, get_chat_service
+from config import Settings
+from controllers.chat import ChatMessage, get_chat_service, get_settings
 from models import Chat, ChatTurn
 from services.accounts import SESSION_COOKIE, AccountService
 from services.chat import ChatService
 from services.chat_storage import ChatStorage
-from services.memory import MAX_MEMORY_LIMIT, MIN_MEMORY_LIMIT
+from services.memory import (
+    MAX_MEMORY_LIMIT,
+    MIN_MEMORY_LIMIT,
+    stored_turns,
+    verbatim_start_from_settings,
+)
 
 router = APIRouter(prefix='/api/chats', tags=['chats'], route_class=DishkaRoute)
 
@@ -39,6 +45,7 @@ class SavedMessage(ChatMessage):
 class ChatDetail(BaseModel):
     chat: ChatSummary
     messages: list[SavedMessage]
+    context_start_index: int = 0
 
 
 class NewChat(BaseModel):
@@ -71,7 +78,8 @@ class SendTurn(BaseModel):
     )
 
 
-def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
+def _detail(chat: Chat, turns: list[ChatTurn], settings: Settings | None) -> ChatDetail:
+    """`settings=None` (legacy memory_limit) reports no Context Divider."""
     messages = []
     for turn in turns:
         messages.extend(
@@ -82,7 +90,13 @@ def _detail(chat: Chat, turns: list[ChatTurn]) -> ChatDetail:
                 ),
             )
         )
-    return ChatDetail(chat=ChatSummary.model_validate(chat), messages=messages)
+    # Boundary the default policy applies to the next turn: first message of the Verbatim Tail.
+    start_turn = verbatim_start_from_settings(stored_turns(turns), settings) if settings else 0
+    return ChatDetail(
+        chat=ChatSummary.model_validate(chat),
+        messages=messages,
+        context_start_index=2 * start_turn,
+    )
 
 
 @router.get('')
@@ -105,7 +119,7 @@ async def get_chat(
     owner: Owner,
     storage: FromDishka[ChatStorage],
 ) -> ChatDetail:
-    return _detail(*await storage.get(owner, chat_id))
+    return _detail(*await storage.get(owner, chat_id), get_settings())
 
 
 @router.patch('/{chat_id}')
@@ -140,5 +154,6 @@ async def send_message(
             payload.content,
             service,
             memory_limit=payload.memory_limit,
-        )
+        ),
+        service.settings if payload.memory_limit is None else None,
     )

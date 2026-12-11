@@ -13,6 +13,7 @@ from services.memory import (
     apply_sliding_window,
     build_context_from_settings,
     group_turns,
+    verbatim_start_from_settings,
 )
 
 MAX_USER_MESSAGE_CHARS = 20_000
@@ -67,6 +68,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     message: ChatMessage
+    context_start_index: int | None = None
 
 
 router = APIRouter(prefix='/api', tags=['chat'])
@@ -83,7 +85,7 @@ def get_chat_service() -> ChatService:
     return ChatService(settings=get_settings())
 
 
-@router.post('/chat', response_model=ChatResponse)
+@router.post('/chat', response_model=ChatResponse, response_model_exclude_none=True)
 async def create_chat_reply(
     payload: ChatRequest,
     request: Request,
@@ -100,4 +102,12 @@ async def create_chat_reply(
             group_turns(history[:-1]), history[-1]['content'], service.settings
         ).messages
     reply_text = await service.generate_reply(context)
-    return ChatResponse(message=ChatMessage(role='assistant', content=reply_text))
+    context_start_index = None
+    if payload.memory_limit is None:
+        completed = group_turns([*history, {'role': 'assistant', 'content': reply_text}])
+        start_turn = verbatim_start_from_settings(completed, service.settings)
+        context_start_index = sum(len(turn) for turn in completed[:start_turn]) or None
+    return ChatResponse(
+        message=ChatMessage(role='assistant', content=reply_text),
+        context_start_index=context_start_index,
+    )

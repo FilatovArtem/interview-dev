@@ -29,3 +29,7 @@ _Avoid_: Window stride
 **User-Turn Digest**:
 Детерминированная хронологическая выжимка реплик пользователя из ранних **Turn**, вышедших за пределы **Verbatim Tail**, с приоритетом более поздних уточнений над ранними.
 _Avoid_: LLM summary, rolling summary
+
+**Context Divider**:
+Честная визуальная граница в ленте **Chat** между ранними **Turn**, сжатыми в **User-Turn Digest**, и дословным **Verbatim Tail**.
+_Avoid_: Memory limit line

@@ -4,7 +4,6 @@ import { Fragment, useEffect, useRef } from 'react';
 import { observer } from 'mobx-react-lite';
 
 import type { ChatStore } from '@/stores';
-import { formatMessageCount } from './MemoryWindowControl';
 import styles from './Chat.module.css';
 
 interface MessageListProps {
@@ -14,16 +13,11 @@ interface MessageListProps {
 export const MessageList = observer(({ store }: MessageListProps) => {
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messages = store.visibleMessages;
-  const windowStart = store.memoryWindowStartIndex;
+  const contextStart = store.contextStartIndex;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length, store.isLoading]);
-
-  const dividerLabel =
-    store.memoryLimit === 1 && !store.pendingMessage
-      ? 'Выше — вне памяти · следующий запрос без истории'
-      : `Граница окна памяти · последние ${formatMessageCount(store.memoryLimit)}`;
 
   return (
     <section className={styles.feed} aria-label="История диалога">
@@ -35,19 +29,17 @@ export const MessageList = observer(({ store }: MessageListProps) => {
         <>
           {messages.map((message, index) => {
             const isUser = message.role === 'user';
-            const isOutOfMemory = index < windowStart;
-            const showDividerBefore = windowStart > 0 && index === windowStart;
+            const showDividerBefore =
+              contextStart > 0 && index === contextStart && message !== store.pendingMessage;
             return (
               <Fragment key={message.id}>
                 {showDividerBefore && (
                   <div className={styles.memoryDivider} role="separator">
-                    <span>{dividerLabel}</span>
+                    <span>Выше — в кратком контексте · ниже — дословно</span>
                   </div>
                 )}
                 <article
-                  className={`${styles.messageRow} ${isUser ? styles.userRow : styles.assistantRow} ${
-                    isOutOfMemory ? styles.messageOutOfMemory : ''
-                  }`}
+                  className={`${styles.messageRow} ${isUser ? styles.userRow : styles.assistantRow}`}
                 >
                   <span className={styles.roleLabel}>{isUser ? 'Вы' : 'Ассистент'}</span>
                   <div
@@ -59,11 +51,6 @@ export const MessageList = observer(({ store }: MessageListProps) => {
               </Fragment>
             );
           })}
-          {windowStart === messages.length && messages.length > 0 && (
-            <div className={styles.memoryDivider} role="separator">
-              <span>{dividerLabel}</span>
-            </div>
-          )}
         </>
       )}
 

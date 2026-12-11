@@ -358,6 +358,29 @@ def test_validation_rejects_invalid_memory_limit(
     assert resp.json()['code'] == 'validation_error'
 
 
+def test_guest_chat_default_policy_compacts_long_history_and_reports_boundary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CHAT_MODE', 'demo')
+    monkeypatch.setenv('CONTEXT_CHAR_BUDGET', '5000')
+    history = [{'role': 'user', 'content': 'Пароль CHAD-PIN-742'}]
+    for i in range(30):
+        history += [
+            {'role': 'assistant', 'content': 'a' * 500},
+            {'role': 'user', 'content': f'вопрос {i}'},
+        ]
+    resp = client.post('/api/chat', json={'messages': history})
+    assert resp.status_code == 200
+    start = resp.json()['context_start_index']
+    completed = [*history, resp.json()['message']]
+    assert start > 0 and completed[start]['role'] == 'user'
+    legacy = client.post('/api/chat', json={'messages': history, 'memory_limit': 5})
+    assert legacy.json().keys() == {'message'}
+
+    short = client.post('/api/chat', json={'messages': history[:3]})
+    assert short.json().keys() == {'message'}
+
+
 @pytest.mark.parametrize(
     'messages',
     [

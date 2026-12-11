@@ -26,10 +26,6 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
   const [logoutError, setLogoutError] = useState<string | null>(null);
 
   useEffect(() => {
-    store.hydrateMemoryLimit();
-  }, [store]);
-
-  useEffect(() => {
     if (account) void store.loadChats();
   }, [account, store]);
 
@@ -57,6 +53,16 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
       <main className={styles.shell}>
         <header className={styles.header}>
           <h1 className={styles.title}>{activeChat?.title ?? 'AI-ассистент'}</h1>
+          {!account && (
+            <button
+              type="button"
+              className={styles.newChatButton}
+              disabled={store.busy || store.messages.length === 0}
+              onClick={store.startNewChat}
+            >
+              Новый чат
+            </button>
+          )}
         </header>
 
         <MessageList store={store} />

@@ -182,6 +182,13 @@ def build_context(
     return BuiltContext(messages, verbatim_start_turn=start)
 
 
+def verbatim_start_from_settings(turns: Sequence[Turn], settings: Settings) -> int:
+    """Predicted Verbatim Tail start for the next turn (Context Divider, ADR-0003)."""
+    return compute_verbatim_start_turn(
+        turns, 0, settings.context_char_budget, settings.context_epoch_step
+    )
+
+
 def build_context_from_settings(
     turns: Sequence[Turn], current: str, settings: Settings
 ) -> BuiltContext:

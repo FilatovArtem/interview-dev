@@ -14,6 +14,7 @@ export interface SavedMessage extends ChatMessage {
 export interface ChatDetail {
   chat: ChatSummary;
   messages: SavedMessage[];
+  context_start_index?: number | null;
 }
 
 export const savedChats = {
@@ -23,12 +24,9 @@ export const savedChats = {
   rename: (id: string, title: string) =>
     apiRequest<ChatSummary>(`/api/chats/${id}`, jsonRequest('PATCH', { title })),
   delete: (id: string) => apiRequest<void>(`/api/chats/${id}`, { method: 'DELETE' }),
-  send: (chatId: string, id: string, content: string, memoryLimit?: number) =>
+  send: (chatId: string, id: string, content: string) =>
     apiRequest<ChatDetail>(
       `/api/chats/${chatId}/messages`,
-      jsonRequest(
-        'POST',
-        memoryLimit !== undefined ? { id, content, memory_limit: memoryLimit } : { id, content },
-      ),
+      jsonRequest('POST', { id, content }),
     ),
 };

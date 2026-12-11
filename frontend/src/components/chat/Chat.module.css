@@ -8,8 +8,29 @@
 }
 
 .header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 4px 4px 16px;
   border-bottom: 1px solid var(--border);
+}
+
+.newChatButton {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.newChatButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .title {
@@ -54,10 +75,6 @@
   gap: 4px;
   max-width: 82%;
   transition: opacity 0.15s ease;
-}
-
-.messageOutOfMemory {
-  opacity: 0.48;
 }
 
 .memoryDivider {
@@ -235,85 +252,11 @@
 .composerFooter {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
   flex-wrap: wrap;
   padding-top: 8px;
   border-top: 1px solid var(--border);
-}
-
-.memoryControl {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
-  font-size: 0.8rem;
-}
-
-.memoryLabel {
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.memorySlider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 104px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border);
-  outline: none;
-  cursor: pointer;
-}
-
-.memorySlider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--surface);
-  box-shadow: 0 0 0 1px var(--accent);
-  cursor: pointer;
-  transition: transform 0.12s ease;
-}
-
-.memorySlider::-webkit-slider-thumb:hover {
-  transform: scale(1.1);
-}
-
-.memorySlider::-moz-range-track {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--border);
-}
-
-.memorySlider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--surface);
-  box-shadow: 0 0 0 1px var(--accent);
-  cursor: pointer;
-}
-
-.memorySlider:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.memoryValue {
-  font-weight: 600;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-.memoryHint {
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .sendButton {
@@ -347,10 +290,6 @@
 
   .composerFooter {
     gap: 10px;
-  }
-
-  .memorySlider {
-    width: 88px;
   }
 
   .sendButton {

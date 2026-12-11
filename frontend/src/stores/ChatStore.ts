@@ -1,30 +1,25 @@
 import { makeAutoObservable, runInAction } from 'mobx';
 
 import { ChatApiError, sendChatMessage } from '@/api';
-import type { ChatMessage } from '@/api';
+import type { ChatMessage, ChatReply } from '@/api';
 import type { ChatDetail, ChatSummary, savedChats } from '@/api/chats';
 
 export interface UiChatMessage extends ChatMessage {
   id: string;
 }
 
-export type SendChatFn = (messages: ChatMessage[], memoryLimit?: number) => Promise<ChatMessage>;
+export type SendChatFn = (messages: ChatMessage[]) => Promise<ChatReply>;
 
-export const MIN_MEMORY_LIMIT = 1;
-export const MAX_MEMORY_LIMIT = 20;
-export const DEFAULT_MEMORY_LIMIT = 10;
-const MEMORY_LIMIT_STORAGE_KEY = 'interview-chat:memory-limit';
-
-function clampMemoryLimit(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_MEMORY_LIMIT;
-  return Math.min(MAX_MEMORY_LIMIT, Math.max(MIN_MEMORY_LIMIT, Math.round(value)));
-}
+// Guest requests stay under the server limits (400 messages, 1 000 000 chars; ADR-0005 п. 5).
+const GUEST_MAX_MESSAGES = 399;
+const GUEST_MAX_CHARS = 900_000;
+const GUEST_MAX_ASSISTANT_CHARS = 100_000;
 
 export class ChatStore {
   messages: UiChatMessage[] = [];
   pendingMessage: UiChatMessage | null = null;
   input = '';
-  memoryLimit = DEFAULT_MEMORY_LIMIT;
+  contextStartIndex = 0;
   isLoading = false;
   isNavigating = false;
   error: string | null = null;
@@ -60,45 +55,8 @@ export class ChatStore {
     return !this.busy && this.input.trim().length > 0;
   }
 
-  get memoryWindowStartIndex(): number {
-    const visible = this.visibleMessages;
-    if (visible.length === 0) return 0;
-    const retained = this.pendingMessage ? this.memoryLimit : Math.max(0, this.memoryLimit - 1);
-    return Math.max(0, visible.length - retained);
-  }
-
-  get retainedHistoryCount(): number {
-    return Math.min(this.messages.length, Math.max(0, this.memoryLimit - 1));
-  }
-
   setInput(value: string): void {
     this.input = value;
-  }
-
-  setMemoryLimit(value: number): void {
-    const clamped = clampMemoryLimit(value);
-    this.memoryLimit = clamped;
-    if (typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(MEMORY_LIMIT_STORAGE_KEY, String(clamped));
-      } catch {
-        // Ignore storage errors (private mode / quota).
-      }
-    }
-  }
-
-  hydrateMemoryLimit(): void {
-    if (typeof window === 'undefined') return;
-    try {
-      const stored = window.localStorage.getItem(MEMORY_LIMIT_STORAGE_KEY);
-      if (stored === null) return;
-      const parsed = Number.parseInt(stored, 10);
-      if (Number.isFinite(parsed)) {
-        this.memoryLimit = clampMemoryLimit(parsed);
-      }
-    } catch {
-      // Ignore storage errors.
-    }
   }
 
   async loadChats(): Promise<void> {
@@ -108,8 +66,7 @@ export class ChatStore {
       runInAction(() => {
         this.chats = chats;
         if (this.activeChatId && !active) {
-          this.activeChatId = null;
-          this.messages = [];
+          this.resetActiveChat();
           this.clearDraft();
         }
       });
@@ -118,7 +75,7 @@ export class ChatStore {
       const detail = await storage.get(next.id);
       runInAction(() => {
         if (active) {
-          this.messages = detail.messages;
+          this.applySnapshot(detail);
         } else {
           this.openChat(detail);
         }
@@ -138,8 +95,7 @@ export class ChatStore {
     if (this.busy) return;
     this.clearDraft();
     this.navigationError = null;
-    this.activeChatId = null;
-    this.messages = [];
+    this.resetActiveChat();
   }
 
   async renameChat(id: string, title: string): Promise<void> {
@@ -156,8 +112,7 @@ export class ChatStore {
         this.chats = this.chats.filter((chat) => chat.id !== id);
         if (id === this.activeChatId) {
           this.clearDraft();
-          this.activeChatId = null;
-          this.messages = [];
+          this.resetActiveChat();
         }
       });
     });
@@ -183,17 +138,15 @@ export class ChatStore {
     try {
       if (this.storage) {
         const chatId = await this.ensureChat(this.storage);
-        const detail = await this.storage.send(chatId, turnId, content, this.memoryLimit);
-        runInAction(() => {
-          this.messages = detail.messages;
-          this.updateChat(detail.chat);
-        });
+        const detail = await this.storage.send(chatId, turnId, content);
+        runInAction(() => this.applySnapshot(detail));
       } else {
-        const history = [...this.messages, userMessage]
-          .slice(-this.memoryLimit)
-          .map(({ role, content }) => ({ role, content }));
-        const reply = await this.sendChat(history, this.memoryLimit);
-        runInAction(() => this.messages.push(userMessage, { ...reply, id: this.nextId() }));
+        const { history, offset } = guestHistory([...this.messages, userMessage]);
+        const { context_start_index, ...reply } = await this.sendChat(history);
+        runInAction(() => {
+          this.messages.push(userMessage, { ...reply, id: this.nextId() });
+          this.contextStartIndex = offset + (context_start_index ?? 0);
+        });
       }
       runInAction(() => { this.failedTurn = null; });
     } catch (err) {
@@ -240,7 +193,18 @@ export class ChatStore {
   private openChat(detail: ChatDetail): void {
     this.clearDraft();
     this.activeChatId = detail.chat.id;
+    this.applySnapshot(detail);
+  }
+
+  private resetActiveChat(): void {
+    this.activeChatId = null;
+    this.messages = [];
+    this.contextStartIndex = 0;
+  }
+
+  private applySnapshot(detail: ChatDetail): void {
     this.messages = detail.messages;
+    this.contextStartIndex = detail.context_start_index ?? 0;
     this.updateChat(detail.chat);
   }
 
@@ -266,4 +230,22 @@ export class ChatStore {
     this.sequence += 1;
     return `msg-${this.sequence}`;
   }
+}
+
+/** Newest whole turns within the guest limits; `offset` maps the server index back. */
+function guestHistory(messages: UiChatMessage[]): { history: ChatMessage[]; offset: number } {
+  const capped = messages.map(({ role, content }) => ({
+    role,
+    content:
+      role === 'assistant' && content.length > GUEST_MAX_ASSISTANT_CHARS
+        ? content.slice(0, GUEST_MAX_ASSISTANT_CHARS)
+        : content,
+  }));
+  let offset = Math.max(0, capped.length - GUEST_MAX_MESSAGES);
+  let chars = capped.slice(offset).reduce((sum, m) => sum + m.content.length, 0);
+  while (chars > GUEST_MAX_CHARS && offset + 2 < capped.length) {
+    chars -= capped[offset].content.length + capped[offset + 1].content.length;
+    offset += 2;
+  }
+  return { history: capped.slice(offset), offset };
 }

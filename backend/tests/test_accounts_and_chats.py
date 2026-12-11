@@ -210,7 +210,7 @@ def test_saved_chat_applies_sliding_window_while_keeping_full_history(client):
     assert invalid.status_code == 422
 
 
-def test_saved_chat_default_policy_keeps_pin_in_context(client, monkeypatch):
+def test_saved_chat_default_policy_keeps_pin_and_reports_turn_boundary(client, monkeypatch):
     api, suffix = client
     monkeypatch.setenv('CONTEXT_CHAR_BUDGET', '600')
     assert make_account(api, f'first-{suffix}').status_code == 201
@@ -225,10 +225,13 @@ def test_saved_chat_default_policy_keeps_pin_in_context(client, monkeypatch):
 
     app.dependency_overrides[get_chat_service] = lambda: SpyChatService()
     first = api.post(url, json={'id': str(uuid4()), 'content': 'Код CHAD-PIN-742'})
-    assert first.status_code == 200
+    assert first.json()['context_start_index'] == 0
     for i in range(12):
         last = api.post(url, json={'id': str(uuid4()), 'content': f'Вопрос {i}'})
         assert last.status_code == 200
+    start = last.json()['context_start_index']
+    assert start > 0 and start % 2 == 0
+    assert api.get(f'/api/chats/{chat_id}').json()['context_start_index'] == start
     assert seen[-1][0]['role'] == 'system' and 'CHAD-PIN-742' in seen[-1][0]['content']
     assert seen[-1][1]['role'] == 'user'
     assert len(last.json()['messages']) == 26

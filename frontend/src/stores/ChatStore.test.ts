@@ -169,93 +169,34 @@ test('retries a saved turn with the same IDs and restores history on a fresh sto
   expect(reopened.messages).toEqual(detail.messages);
 });
 
-describe('ChatStore sliding window memory', () => {
-  test('slices outgoing history to the last N messages while keeping full UI transcript', async () => {
-    const calls: Array<{ history: ChatMessage[]; memoryLimit?: number }> = [];
-    const store = new ChatStore(async (history, memoryLimit) => {
-      calls.push({ history: history.map((item) => ({ ...item })), memoryLimit });
-      return { role: 'assistant', content: `Ответ ${calls.length}` };
+describe('ChatStore server memory (ADR-0003)', () => {
+  test('guest mode sends the full history and takes contextStartIndex from the server', async () => {
+    const calls: ChatMessage[][] = [];
+    const store = new ChatStore(async (history) => {
+      calls.push(history);
+      return { role: 'assistant', content: `Ответ ${calls.length}`, context_start_index: calls.length > 2 ? 2 : 0 };
     });
-
-    store.setMemoryLimit(3);
-
-    store.setInput('Первый');
-    await store.sendMessage();
-    store.setInput('Второй');
-    await store.sendMessage();
-    store.setInput('Третий');
-    await store.sendMessage();
-
-    expect(calls[0]).toEqual({
-      history: [{ role: 'user', content: 'Первый' }],
-      memoryLimit: 3,
-    });
-    expect(calls[1]).toEqual({
-      history: [
-        { role: 'user', content: 'Первый' },
-        { role: 'assistant', content: 'Ответ 1' },
-        { role: 'user', content: 'Второй' },
-      ],
-      memoryLimit: 3,
-    });
-    expect(calls[2]).toEqual({
-      history: [
-        { role: 'user', content: 'Второй' },
-        { role: 'assistant', content: 'Ответ 2' },
-        { role: 'user', content: 'Третий' },
-      ],
-      memoryLimit: 3,
-    });
-    expect(store.visibleMessages).toHaveLength(6);
-    expect(store.memoryWindowStartIndex).toBe(4);
-    expect(store.retainedHistoryCount).toBe(2);
-
-    store.setMemoryLimit(1);
-    expect(store.memoryWindowStartIndex).toBe(6);
-    expect(store.retainedHistoryCount).toBe(0);
-
-    store.setInput('Четвёртый');
-    await store.sendMessage();
-
-    expect(calls[3]).toEqual({
-      history: [{ role: 'user', content: 'Четвёртый' }],
-      memoryLimit: 1,
-    });
-    expect(store.visibleMessages).toHaveLength(8);
+    for (const q of ['1', '2', '3']) {
+      store.setInput(q);
+      await store.sendMessage();
+    }
+    expect(calls[2]).toHaveLength(5);
+    expect(store.messages).toHaveLength(6);
+    expect(store.contextStartIndex).toBe(2);
   });
 
-  test('clamps memoryLimit and forwards it to saved chat storage', async () => {
-    const sentLimits: Array<number | undefined> = [];
-    const chat = { id: 'chat-1', title: 'Чат', updated_at: '2026-11-26T12:00:00Z' };
-    const storage = {
-      list: async () => [chat],
-      get: async () => ({ chat, messages: [] }),
-      rename: async () => chat,
-      delete: async () => {},
-      create: async () => chat,
-      send: async (_chatId: string, _id: string, content: string, memoryLimit?: number) => {
-        sentLimits.push(memoryLimit);
-        return {
-          chat,
-          messages: [
-            { id: 'u1', role: 'user' as const, content },
-            { id: 'a1', role: 'assistant' as const, content: 'Ок' },
-          ],
-        };
-      },
-    };
-
-    const store = new ChatStore(undefined, storage);
-    store.setMemoryLimit(0);
-    expect(store.memoryLimit).toBe(1);
-    store.setMemoryLimit(999);
-    expect(store.memoryLimit).toBe(20);
-    store.setMemoryLimit(4);
-    expect(store.memoryLimit).toBe(4);
-
-    store.setInput('Проверка');
-    await store.sendMessage();
-
-    expect(sentLimits).toEqual([4]);
+  test('guest history is trimmed to whole recent turns under the server limit', async () => {
+    const sizes: number[] = [];
+    const store = new ChatStore(async (history) => {
+      sizes.push(history.length);
+      return { role: 'assistant', content: 'ok', context_start_index: 0 };
+    });
+    for (let i = 0; i < 205; i += 1) {
+      store.setInput(`q${i}`);
+      await store.sendMessage();
+    }
+    expect(store.error).toBeNull();
+    expect(Math.max(...sizes) <= 399).toBe(true);
+    expect(sizes.at(-1)! % 2).toBe(1);
   });
 });

@@ -1,4 +1,4 @@
-import { apiRequest, ChatApiError } from './http';
+import { apiRequest, ChatApiError, jsonRequest } from './http';
 
 export type ChatRole = 'user' | 'assistant';
 
@@ -9,24 +9,22 @@ export interface ChatMessage {
 
 export interface ChatRequestPayload {
   messages: ChatMessage[];
-  memory_limit?: number;
 }
 
 export interface ChatResponsePayload {
   message: ChatMessage;
+  context_start_index?: number | null;
 }
+
+export type ChatReply = ChatMessage & { context_start_index?: number };
 
 export async function sendChatMessage(
   messages: ChatMessage[],
-  memoryLimit?: number,
-): Promise<ChatMessage> {
-  const payload: ChatRequestPayload =
-    memoryLimit !== undefined ? { messages, memory_limit: memoryLimit } : { messages };
-  const parsed = await apiRequest<Partial<ChatResponsePayload> | null>('/api/chat', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+): Promise<ChatReply> {
+  const parsed = await apiRequest<Partial<ChatResponsePayload> | null>(
+    '/api/chat',
+    jsonRequest('POST', { messages } satisfies ChatRequestPayload),
+  );
   const reply = parsed?.message;
   if (
     !reply ||
@@ -40,5 +38,6 @@ export async function sendChatMessage(
   return {
     role: 'assistant',
     content: reply.content,
+    context_start_index: parsed?.context_start_index ?? 0,
   };
 }
