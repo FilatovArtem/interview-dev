@@ -99,24 +99,26 @@ export const ChatView = observer(({ store: providedStore, account, onSignedOut }
 
         <MessageList store={store} />
 
-        {logoutError && <p className={styles.errorBanner} role="alert">{logoutError}</p>}
-        {store.error && (
-          <div className={styles.errorBanner} role="alert">
-            <p className={styles.errorText}>{store.error}</p>
-            {store.canRetry && (
-              <button
-                type="button"
-                className={styles.retryButton}
-                disabled={signingOut}
-                onClick={store.retryLastAction}
-              >
-                Повторить
-              </button>
-            )}
-          </div>
-        )}
+        <div className={styles.composerDock}>
+          {logoutError && <p className={styles.errorBanner} role="alert">{logoutError}</p>}
+          {store.error && (
+            <div className={styles.errorBanner} role="alert">
+              <p className={styles.errorText}>{store.error}</p>
+              {store.canRetry && (
+                <button
+                  type="button"
+                  className={styles.retryButton}
+                  disabled={signingOut}
+                  onClick={store.retryLastAction}
+                >
+                  Повторить
+                </button>
+              )}
+            </div>
+          )}
 
-        <ChatComposer store={store} disabled={signingOut} />
+          <ChatComposer store={store} disabled={signingOut} />
+        </div>
       </main>
     </div>
   );

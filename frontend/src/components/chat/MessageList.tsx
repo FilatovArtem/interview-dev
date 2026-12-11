@@ -74,7 +74,7 @@ export const MessageList = observer(({ store }: MessageListProps) => {
         </div>
       )}
 
-      <div ref={bottomRef} />
+      <div className={styles.bottomAnchor} ref={bottomRef} />
     </section>
   );
 });
