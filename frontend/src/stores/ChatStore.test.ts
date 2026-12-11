@@ -578,4 +578,38 @@ describe('ChatStore review regressions', () => {
     expect(escalations[0][3]).toBe(escalations[1][3]);
     expect(store.messages[1].content).toBe('Готовый ответ');
   });
+
+  test('typing a follow-up while a send fails preserves the new draft and retries the failed turn cleanly', async () => {
+    let calls = 0;
+    let rejectFirst: (err: Error) => void = () => {};
+    const store = new ChatStore((history) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((_, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return Promise.resolve({
+        role: 'assistant',
+        content: `Ответ на: ${history.at(-1)?.content}`,
+        context_start_index: 0,
+      });
+    });
+
+    store.setInput('Первый вопрос');
+    const inFlight = store.sendMessage();
+    store.setInput('Черновик следующего вопроса');
+    rejectFirst(new ChatApiError('Сбой сети'));
+    await inFlight;
+
+    expect(store.input).toBe('Черновик следующего вопроса');
+    expect(store.canRetry).toBe(true);
+
+    store.retryLastAction();
+    while (store.isLoading) await Promise.resolve();
+
+    expect(store.messages).toHaveLength(2);
+    expect(store.messages[0].content).toBe('Первый вопрос');
+    expect(store.input).toBe('Черновик следующего вопроса');
+  });
 });

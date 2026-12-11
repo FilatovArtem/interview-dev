@@ -84,14 +84,19 @@ export class ChatStore {
     if (this.lastFailedAction === 'escalate') {
       return this.failedEscalation !== null && this.canEscalate;
     }
-    return this.lastFailedAction === 'send' && this.input.trim().length > 0;
+    return this.lastFailedAction === 'send' && this.failedTurn !== null;
   }
 
   /** Repeats the operation that failed, never whatever happens to be in the input. */
   retryLastAction(): void {
     if (!this.canRetry) return;
-    if (this.lastFailedAction === 'escalate') void this.escalateLastTurn();
-    else void this.sendMessage();
+    if (this.lastFailedAction === 'escalate') {
+      void this.escalateLastTurn();
+      return;
+    }
+    if (this.failedTurn) {
+      void this.sendMessage(this.failedTurn);
+    }
   }
 
   setInput(value: string): void {
@@ -164,20 +169,23 @@ export class ChatStore {
     });
   }
 
-  async sendMessage(): Promise<void> {
-    if (!this.canSubmit) return;
+  async sendMessage(retryTurn?: { id: string; content: string }): Promise<void> {
+    if (this.busy) return;
+    const content = (retryTurn ? retryTurn.content : this.input).trim();
+    if (!content) return;
 
-    const content = this.input.trim();
-    const turnId =
-      this.failedTurn?.content === content
+    const turnId = retryTurn
+      ? retryTurn.id
+      : this.failedTurn?.content === content
         ? this.failedTurn.id
         : this.storage
           ? crypto.randomUUID()
           : this.nextId();
     const userMessage: UiChatMessage = { id: turnId, role: 'user', content };
+    const clearComposer = !retryTurn || this.input.trim() === content;
 
     this.pendingMessage = userMessage;
-    this.input = '';
+    if (clearComposer) this.input = '';
     this.error = null;
     this.isLoading = true;
 
@@ -205,7 +213,7 @@ export class ChatStore {
       runInAction(() => {
         this.failedTurn = { id: turnId, content };
         this.lastFailedAction = 'send';
-        this.input = content;
+        if (!this.input.trim()) this.input = content;
         this.error = this.describeError(err, 'Не удалось получить ответ. Попробуйте ещё раз.');
       });
       if (chatId) await this.recoverFromConflict(err, chatId, 'send');

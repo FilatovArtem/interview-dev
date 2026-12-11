@@ -27,7 +27,10 @@ export const ChatComposer = observer(({ store, disabled }: ChatComposerProps) =>
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    if (!disabled) void store.sendMessage();
+    if (!disabled) {
+      void store.sendMessage();
+      textareaRef.current?.focus();
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -49,7 +52,7 @@ export const ChatComposer = observer(({ store, disabled }: ChatComposerProps) =>
         aria-label="Сообщение"
         rows={1}
         maxLength={20000}
-        disabled={disabled || store.busy}
+        disabled={disabled}
       />
       <div className={styles.composerFooter}>
         <button
